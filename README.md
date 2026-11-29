@@ -22,8 +22,28 @@ Terrazzo Panel 的桌面宿主：Rust + **Iced 0.14** 的透明无边框面板�
 | `src/renderer.rs` | **唯一**允许调用 Iced 控件 API 的模块：`DisplayBlock` → 控件、设置表单、外壳 |
 | `src/runtime.rs` | Wasmtime 沙箱：每次调用新建 Store、三重预算、host function 实现、trap 分类 |
 | `src/scheduler.rs` | `Unloaded → Running → Idle → Faulted` 状态机与指数退避 |
+| `src/panels.rs` | 面板布局模型：轮播 / 平铺、每个面板的插件选择与轮换周期 |
 | `src/manifest.rs` | `plugin.json` 解析/校验、插件发现 |
-| `src/settings.rs` | 非敏感配置落盘（0600）、凭据走 OS keychain |
+| `src/settings.rs` | 非敏感配置落盘（0600）、凭据走 OS keychain、窗口与开关持久化 |
+
+## 交互
+
+面板是**无边框置顶窗口**，所以“拖动/缩放”必须由应用自己发命令。四个入口都在标题栏：
+
+| 入口 | 作用 | 持久化 |
+| --- | --- | --- |
+| ✥ 编辑模式 | 按住黄色拖拽条 `window::drag` 移动窗口；`↔` `↕` `◢` 调 `window::drag_resize` 缩放；滑杆调透明度 | `~/.config/terrazzo/panel.json` |
+| ☰ 插件管理 | 弹窗列出所有插件，**启用 / 禁用**、跳转单个插件设置 | `~/.config/terrazzo/plugins.json` |
+| ▦ 面板管理 | 弹窗切换**轮播 / 平铺**布局、增删面板、给每个面板挑插件、单独开关每个面板的轮播 | `~/.config/terrazzo/panels.json` |
+| ⚙ 插件设置 | 独立弹窗填 `config` 字段；凭据写入 OS keychain | 设置 JSON + keychain |
+
+### 面板形态
+
+- **轮播**：整个主表面是一张卡，按 `rotation_secs` 在所有 `(面板, 插件)` 幻灯片之间轮换。
+- **平铺**：每个面板都是一张卡纵向堆叠；面板自身可再开轮播（在自己选中的插件间轮换）。
+- 面板不勾选任何插件 = 展示**全部已启用**插件；禁用插件不会出现在任何面板里。
+- 透明度是渲染层的 alpha（面板背景 `Color::from_rgba(..., opacity)`），不是窗口属性 ——
+  iced 没有 set-opacity，透明窗口靠这一层实现。
 
 ## 安全模型
 

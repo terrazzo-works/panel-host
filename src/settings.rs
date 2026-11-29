@@ -266,6 +266,97 @@ pub struct SettingsFile {
     pub config: BTreeMap<String, String>,
 }
 
+/// Persistent geometry + appearance of the panel window.
+///
+/// The panel is decoration-less, so its size, position and opacity can only come
+/// from the app itself: edit mode reports them and this file remembers them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PanelPrefs {
+    pub opacity: f32,
+    pub width: f32,
+    pub height: f32,
+    #[serde(default)]
+    pub x: Option<f32>,
+    #[serde(default)]
+    pub y: Option<f32>,
+}
+
+impl PanelPrefs {
+    /// Below this the panel becomes unreadable; the slider stops here too.
+    pub const MIN_OPACITY: f32 = 0.25;
+
+    fn sanitised(mut self) -> Self {
+        self.opacity = self.opacity.clamp(Self::MIN_OPACITY, 1.0);
+        self.width = self.width.clamp(240.0, 3000.0);
+        self.height = self.height.clamp(180.0, 3000.0);
+        self
+    }
+}
+
+impl Default for PanelPrefs {
+    fn default() -> Self {
+        Self {
+            opacity: 0.88,
+            width: 380.0,
+            height: 520.0,
+            x: None,
+            y: None,
+        }
+    }
+}
+
+pub fn panel_prefs_path() -> PathBuf {
+    manifest::config_dir().join("panel.json")
+}
+
+pub fn load_panel_prefs() -> PanelPrefs {
+    fs::read_to_string(panel_prefs_path())
+        .ok()
+        .and_then(|raw| serde_json::from_str::<PanelPrefs>(&raw).ok())
+        .map(PanelPrefs::sanitised)
+        .unwrap_or_default()
+}
+
+pub fn save_panel_prefs(prefs: &PanelPrefs) -> Result<()> {
+    let path = panel_prefs_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&path, serde_json::to_string_pretty(prefs)?)?;
+    restrict_permissions(&path)?;
+    Ok(())
+}
+
+/// Which plugins the user switched off.
+///
+/// Only the ids are stored: config values and keychain credentials survive a
+/// disable, so re-enabling is instant and lossless.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PluginToggles {
+    #[serde(default)]
+    pub disabled: Vec<String>,
+}
+
+pub fn toggles_path() -> PathBuf {
+    manifest::config_dir().join("plugins.json")
+}
+
+pub fn load_toggles() -> PluginToggles {
+    fs::read_to_string(toggles_path())
+        .ok()
+        .and_then(|raw| serde_json::from_str::<PluginToggles>(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_toggles(toggles: &PluginToggles) -> Result<()> {
+    let path = toggles_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&path, serde_json::to_string_pretty(toggles)?)?;
+    Ok(())
+}
+
 pub fn settings_path(plugin_id: &str) -> PathBuf {
     manifest::config_dir()
         .join("plugins")
@@ -314,6 +405,22 @@ mod tests {
         );
         store.delete("works.terrazzo.demo", "token").unwrap();
         assert!(store.get("works.terrazzo.demo", "token").is_none());
+    }
+
+    #[test]
+    fn panel_prefs_are_clamped_on_load() {
+        let prefs = PanelPrefs {
+            opacity: 0.01,
+            width: 10.0,
+            height: 99999.0,
+            x: None,
+            y: None,
+        }
+        .sanitised();
+
+        assert_eq!(prefs.opacity, PanelPrefs::MIN_OPACITY);
+        assert_eq!(prefs.width, 240.0);
+        assert_eq!(prefs.height, 3000.0);
     }
 
     #[test]

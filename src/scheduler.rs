@@ -40,6 +40,9 @@ impl PluginState {
 #[derive(Debug)]
 pub struct PluginSlot {
     pub plugin: LoadedPlugin,
+    /// Disabled plugins keep their manifest, config and credentials but are
+    /// never scheduled and hold no rendered output.
+    pub enabled: bool,
     pub state: PluginState,
     pub blocks: Vec<DisplayBlock>,
     pub error: Option<String>,
@@ -54,6 +57,7 @@ impl PluginSlot {
     pub fn new(plugin: LoadedPlugin, now: Instant) -> Self {
         Self {
             plugin,
+            enabled: true,
             state: PluginState::Unloaded,
             blocks: Vec::new(),
             error: None,
@@ -110,7 +114,7 @@ impl Scheduler {
     pub fn due(&mut self, now: Instant) -> Vec<usize> {
         let mut due = Vec::new();
         for (index, slot) in self.slots.iter_mut().enumerate() {
-            if matches!(slot.state, PluginState::Running) {
+            if !slot.enabled || matches!(slot.state, PluginState::Running) {
                 continue;
             }
             if slot.state == PluginState::Unloaded || slot.next_due.is_some_and(|due| now >= due) {
@@ -121,10 +125,34 @@ impl Scheduler {
         due
     }
 
+    /// Enables or disables a plugin.
+    ///
+    /// Disabling drops the rendered blocks and disarms the trigger but keeps the
+    /// manifest, the config values and the keychain credentials untouched, so
+    /// re-enabling is instant.
+    pub fn set_enabled(&mut self, index: usize, enabled: bool, now: Instant) {
+        let Some(slot) = self.slots.get_mut(index) else {
+            return;
+        };
+
+        slot.enabled = enabled;
+        slot.failures = 0;
+        slot.error = None;
+
+        if enabled {
+            slot.state = PluginState::Unloaded;
+            slot.next_due = Some(now);
+        } else {
+            slot.state = PluginState::Idle;
+            slot.next_due = None;
+            slot.blocks.clear();
+        }
+    }
+
     /// Marks every plugin as due now (manual refresh).
     pub fn force_all(&mut self, now: Instant) {
         for slot in &mut self.slots {
-            if slot.state != PluginState::Running {
+            if slot.enabled && slot.state != PluginState::Running {
                 slot.next_due = Some(now);
                 slot.failures = 0;
             }
@@ -135,6 +163,7 @@ impl Scheduler {
     pub fn on_visible(&mut self, now: Instant) {
         for slot in &mut self.slots {
             if matches!(slot.plugin.manifest.trigger, Trigger::OnVisible)
+                && slot.enabled
                 && slot.state != PluginState::Running
             {
                 slot.next_due = Some(now);
@@ -288,5 +317,30 @@ mod tests {
         assert!(s.due(now + Duration::from_secs(3600)).is_empty());
         s.on_visible(now + Duration::from_secs(3601));
         assert_eq!(s.due(now + Duration::from_secs(3601)), vec![0]);
+    }
+
+    #[test]
+    fn disabled_plugins_are_never_scheduled() {
+        let now = Instant::now();
+        let mut s = scheduler(vec![slot(0, Trigger::Interval { seconds: 1 })]);
+        s.due(now);
+        s.complete(0, Ok(vec![DisplayBlock::Text("first".into())]), now);
+
+        s.set_enabled(0, false, now);
+        let disabled = s.get(0).unwrap();
+        assert!(!disabled.enabled);
+        assert!(
+            disabled.blocks.is_empty(),
+            "disabling clears rendered output"
+        );
+        assert!(s.due(now + Duration::from_secs(600)).is_empty());
+        s.force_all(now + Duration::from_secs(601));
+        assert!(
+            s.due(now + Duration::from_secs(601)).is_empty(),
+            "manual refresh must not revive a disabled plugin"
+        );
+
+        s.set_enabled(0, true, now);
+        assert_eq!(s.due(now), vec![0], "re-enabling re-arms immediately");
     }
 }
