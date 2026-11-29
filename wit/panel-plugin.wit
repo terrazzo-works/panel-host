@@ -1,12 +1,5 @@
-//! Vendored copy of `panel-spec/wit/panel-plugin.wit`.
-//!
-//! `wasmtime::component::bindgen!` needs the contract at build time and the spec
-//! repository is not a crate, so the file is vendored here. `scripts/sync-wit.sh`
-//! refreshes it and `--check` mode fails CI when the copy drifts.
-
 package terrazzo-works:plugin@1.0.0;
 
-/// Shared value types of the `terrazzo-works:plugin@1.0.0` contract.
 interface types {
     enum badge-status { ok, warn, error }
 
