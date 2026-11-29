@@ -101,6 +101,44 @@ jobs:
           TERRAZZO_E2E_PLUGIN: ${{ runner.temp }}/e2e/gotify-inbox.wasm
         run: cargo test --locked
 
+  # macOS 的**编译**门禁，仍在 ubuntu-latest 上跑。
+  #
+  # 能做：`cargo solo check --target aarch64-apple-darwin` —— 类型检查 + 依赖的 C/C++
+  #       构建脚本（cargo-solo 提供 apple-darwin 的 libSystem/libc++ 与 clang）。
+  # 不能做：**链接**。iced → winit 要 AppKit/CoreGraphics、wgpu → Metal/QuartzCore/IOSurface，
+  #       这些 framework 的 .tbd 只在 Xcode SDK 里；cargo-solo 自述只带
+  #       CoreFoundation/Foundation/Security/SystemConfiguration/IOKit/OpenDirectory/CoreServices，
+  #       其余 framework 一律 link 失败（官方文档：set SDKROOT to Xcode's SDK）。
+  #
+  # 所以这里只做门禁、不出产物；`continue-on-error` 是因为它依赖外部工具的行为，
+  # 先跑绿一次再决定是否晋升为硬性检查。它同样不在 release 的 needs 里。
+  check-macos:
+    name: check apple-darwin compiles (on linux, no link)
+    needs: [validate, test]
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: install clang (cargo-solo drives it for the target)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: check-aarch64-apple-darwin
+
+      - name: install cargo-solo
+        run: cargo install --locked cargo-solo
+
+      - name: cargo solo check
+        run: cargo solo check --locked --target aarch64-apple-darwin
+
   # Linux 原生构建：Release 的唯一硬依赖。
   build-linux:
     name: build x86_64-unknown-linux-gnu

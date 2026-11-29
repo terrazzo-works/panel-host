@@ -142,22 +142,37 @@ CI 产物 —— **全部在 `ubuntu-latest` 上产出，没有 windows / macos 
 
 ```
 validate ──► test ──► build-linux   ──► release（Linux 包 + notes）
-                   └─► build-windows ──► attach-windows（zip 补传）
+                   ├─► build-windows ──► attach-windows（zip 补传）
+                   └─► check-macos   （编译门禁，不出产物）
 ```
 
 - `build-linux` 是唯一硬依赖：交叉编译踩坑时 Release 照发（Linux 包先到），
   Windows 包由 `attach-windows` 在成功后 `gh release upload --clobber` 补上，**互不阻塞**。
 - 若 Windows 交叉编译不稳，退路是 `x86_64-pc-windows-gnu` + mingw-w64（同样在 Linux 上编）。
 
-### 为什么 macOS 不在 CI 里
+### 交叉编译工具怎么选
 
-Windows 能跨，是因为 `cargo xwin` 补的只是**链接期**的 CRT/SDK，wgpu/winit 用到的 Windows API
-全在 `windows` crate 里（纯 Rust）。macOS 不一样：Cocoa / AppKit / Metal / QuartzCore / CoreGraphics
-这些 framework 的 `.tbd` 只存在于 Xcode 的 `MacOSX*.sdk`，任何 Linux 侧工具链都不带
-（`cargo-zigbuild` 也不行，zig 只带 libc stub）。没有 SDK 就没有 Mach-O 可执行文件，
-而 Apple 的许可不允许把 SDK 塞进公开仓库。
+| 工具 | 机制 | 覆盖我们的目标？ |
+| --- | --- | --- |
+| **`cargo-xwin`**（当前用） | Linux 上拉 MSVC CRT/SDK，`clang-cl` 链接 | ✅ Windows `-msvc`，产物与 windows runner 一致 |
+| `cargo-solo` | 宿主机 clang + `rust-lld` + 按 target 下载 libc/头文件（几 MB，SHA-256 固定），无 Zig 无 Docker | ✅ Linux gnu/musl、Windows **gnu**；macOS **只能编译不能链接**（见下） |
+| `cross` | Docker 镜像，一 target 一镜像 | Windows `-gnu` 可以，`-msvc` 与 Apple target 都不支持；x86_64 之外靠模拟 |
+| `cargo-zigbuild` | zig 当链接驱动，libc 用 zig 的 stub | Windows `-gnu` 可以，Apple target 缺 framework |
+| 每 OS 一个 runner | 原生 | 什么都能出，但 macOS runner 配额紧张 |
 
-所以现状是：**CI 出 Linux + Windows 两个包，macOS 本地构建**。
+要点：**这些工具解决的都是"libc / CRT 这类链接期依赖"，没有一个是解决"framework"的。**
+
+### macOS：Linux 上能编译，不能链接
+
+- `check-macos` job 用 `cargo solo check --target aarch64-apple-darwin` 在 ubuntu 上做
+  **类型检查 + C/C++ 依赖的构建脚本**，能及早发现"macOS 上编译不过"的回归。
+- **不能出可执行文件**：iced → winit 要 AppKit / CoreGraphics，wgpu → Metal / QuartzCore / IOSurface，
+  这些 framework 的 `.tbd` 只在 Xcode 的 `MacOSX*.sdk` 里。`cargo-solo` 自己的文档写明它只带
+  CoreFoundation / Foundation / Security / SystemConfiguration / IOKit / OpenDirectory / CoreServices，
+  *"any other framework fail: set `SDKROOT` to Xcode's SDK, or build on a Mac"*。
+  Apple 的许可也不允许把 SDK 放进公开仓库。
+
+所以现状：**CI 出 Linux + Windows 两个包 + macOS 编译门禁；macOS 二进制本地构建**。
 
 ```bash
 rustup target add aarch64-apple-darwin      # Apple Silicon
@@ -167,8 +182,8 @@ cargo build --release --bin panel-host --target aarch64-apple-darwin
 
 产物未签名/未公证，首次运行需右键 → 打开，或 `xattr -dr com.apple.quarantine <dir>`。
 
-> 如果以后拿到 macOS SDK（自己从 Xcode 里打 `MacOSX*.sdk.tar.xz`），把 `osxcross` 的 job 加回来
-> 就能在 `ubuntu-latest` 上出两个 per-arch 包 —— 前提一直是那份 SDK，不是 runner。
+> 哪天拿到 macOS SDK（自己从 Xcode 里打 `MacOSX*.sdk.tar.xz`），用 `osxcross` 的 job 就能在
+> `ubuntu-latest` 上出 per-arch 包 —— 缺的一直是那份 SDK，不是 runner，也不是工具。
 
 本地复现 Windows 交叉编译：
 
