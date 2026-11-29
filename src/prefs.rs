@@ -19,6 +19,27 @@ use crate::manifest;
 /// Desktop entry file name; stable, so re-enabling overwrites instead of piling up.
 const ENTRY_NAME: &str = "terrazzo-panel.desktop";
 
+/// How the host picks its palette. `System` defers to the desktop's own
+/// light/dark preference (iced resolves it per frame).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeMode {
+    Light,
+    Dark,
+    #[default]
+    System,
+}
+
+impl ThemeMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Light => "白天",
+            Self::Dark => "夜晚",
+            Self::System => "跟随系统",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct HostPrefs {
     /// Install the Desktop Entry so the host starts with the session.
@@ -32,6 +53,10 @@ pub struct HostPrefs {
     /// alive, so a workspace survives an accidental close.
     #[serde(default)]
     pub close_minimizes: bool,
+    /// Light / dark / follow the system. Applies to every window: the main
+    /// window and every desktop panel.
+    #[serde(default)]
+    pub theme: ThemeMode,
 }
 
 pub fn path() -> PathBuf {
@@ -149,17 +174,20 @@ mod tests {
             autostart: true,
             start_minimized: true,
             close_minimizes: true,
+            theme: ThemeMode::Light,
         };
         let raw = serde_json::to_string(&prefs).unwrap();
         let parsed: HostPrefs = serde_json::from_str(&raw).unwrap();
         assert!(parsed.autostart);
         assert!(parsed.start_minimized);
         assert!(parsed.close_minimizes);
+        assert_eq!(parsed.theme, ThemeMode::Light);
 
         // Missing fields must default to "off" so an older host.json still loads.
         let parsed: HostPrefs = serde_json::from_str("{}").unwrap();
         assert!(!parsed.autostart);
         assert!(!parsed.start_minimized);
         assert!(!parsed.close_minimizes);
+        assert_eq!(parsed.theme, ThemeMode::System);
     }
 }

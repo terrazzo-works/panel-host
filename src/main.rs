@@ -46,10 +46,12 @@ fn main() -> iced::Result {
 
     iced::daemon(App::boot, App::update, view)
         .title("Terrazzo Panel")
-        .theme(Theme::Dark)
-        .style(|_: &App, _: &Theme| iced::theme::Style {
+        // `None` means "whatever the desktop prefers", which is how 跟随系统
+        // works without us polling the OS ourselves.
+        .theme(|app: &App, _window: window::Id| app.iced_theme())
+        .style(|_app: &App, theme: &Theme| iced::theme::Style {
             background_color: Color::TRANSPARENT,
-            text_color: Color::WHITE,
+            text_color: renderer::ink(theme).text,
         })
         .subscription(App::subscription)
         .antialiasing(true)
@@ -172,6 +174,8 @@ pub enum Message {
     ToggleStartMinimized,
     /// Toggle whether the window manager's ✕ minimizes instead of quitting.
     ToggleCloseMinimizes,
+    /// Pick the palette: light, dark or follow the desktop.
+    SetTheme(prefs::ThemeMode),
     /// Move the (decoration-less on Windows) main window.
     DragMain(window::Id),
     /// Resize the main window from its bottom-right handle.
@@ -477,6 +481,12 @@ impl App {
                 );
                 Task::none()
             }
+            Message::SetTheme(theme) => {
+                self.prefs.theme = theme;
+                self.save_prefs();
+                info!(?theme, "theme changed");
+                Task::none()
+            }
             Message::Quit => exit(),
             Message::DragMain(window) => window::drag(window),
             Message::ResizeMain(window, direction) => window::drag_resize(window, direction),
@@ -749,6 +759,16 @@ impl App {
     fn save_prefs(&mut self) {
         if let Err(err) = prefs::save(&self.prefs) {
             warn!(%err, "failed to persist host preferences");
+        }
+    }
+
+    /// The palette every window uses. `None` lets iced resolve the desktop's own
+    /// light/dark preference, which is what 跟随系统 means.
+    fn iced_theme(&self) -> Option<Theme> {
+        match self.prefs.theme {
+            prefs::ThemeMode::Light => Some(Theme::Light),
+            prefs::ThemeMode::Dark => Some(Theme::Dark),
+            prefs::ThemeMode::System => None,
         }
     }
 

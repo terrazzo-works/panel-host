@@ -17,8 +17,63 @@ const HAIRLINE: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.08);
 const MUTED: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.55);
 const DANGER: Color = Color::from_rgb(0.98, 0.42, 0.42);
 
-fn panel_bg(alpha: f32) -> Color {
-    Color::from_rgba(0.07, 0.08, 0.11, alpha)
+/// Colors the host paints itself.
+///
+/// iced styles its own widgets from the active [`Theme`], but everything here is
+/// hand-drawn (cards, panel windows, secondary text), so those need a palette
+/// too — otherwise 白天 would show light widgets floating on a dark card. One
+/// palette therefore drives the main window **and** every panel.
+#[derive(Debug, Clone, Copy)]
+pub struct Ink {
+    /// Solid background of the main window's card and the settings popup.
+    pub card: Color,
+    /// Base tint for a panel window, whose alpha comes from the panel's opacity.
+    pub panel: Color,
+    pub border: Color,
+    pub text: Color,
+    pub muted: Color,
+    pub danger: Color,
+}
+
+pub fn ink(theme: &Theme) -> Ink {
+    if matches!(theme, Theme::Light) {
+        Ink {
+            card: Color::from_rgba(0.97, 0.97, 0.99, 0.98),
+            panel: Color::from_rgb(0.97, 0.97, 0.99),
+            border: Color::from_rgba(0.0, 0.0, 0.0, 0.12),
+            text: Color::from_rgb(0.09, 0.10, 0.13),
+            muted: Color::from_rgba(0.09, 0.10, 0.13, 0.62),
+            danger: Color::from_rgb(0.72, 0.15, 0.15),
+        }
+    } else {
+        Ink {
+            card: Color::from_rgba(0.09, 0.10, 0.14, 0.98),
+            panel: Color::from_rgb(0.07, 0.08, 0.11),
+            border: HAIRLINE,
+            text: Color::WHITE,
+            muted: MUTED,
+            danger: DANGER,
+        }
+    }
+}
+
+fn muted_text(theme: &Theme) -> iced::widget::text::Style {
+    iced::widget::text::Style {
+        color: Some(ink(theme).muted),
+    }
+}
+
+fn danger_text(theme: &Theme) -> iced::widget::text::Style {
+    iced::widget::text::Style {
+        color: Some(ink(theme).danger),
+    }
+}
+
+fn panel_bg(theme: &Theme, alpha: f32) -> Color {
+    Color {
+        a: alpha,
+        ..ink(theme).panel
+    }
 }
 
 /// Dispatches on the window id: management window, desktop panels and the
@@ -61,7 +116,7 @@ fn main_header(app: &App) -> Element<'_, Message> {
             app.panels.rotation_secs
         ))
         .size(11)
-        .color(MUTED),
+        .style(muted_text),
     ]
     .spacing(8)
     .align_y(iced::Alignment::Center);
@@ -147,7 +202,7 @@ fn plugin_tab(app: &App) -> Element<'_, Message> {
     }
 
     if let Some(error) = &app.install_error {
-        col = col.push(text(error.clone()).size(10).color(DANGER));
+        col = col.push(text(error.clone()).size(10).style(danger_text));
     }
 
     col = col.push(scrollable(plugin_list(app)).height(Length::Fill));
@@ -215,7 +270,7 @@ fn add_plugin_form(app: &App) -> Element<'_, Message> {
             .align_y(iced::Alignment::Center),
             text("目录里要有 plugin.json 和它声明的 .wasm；安装 = 复制到 <数据目录>/terrazzo/plugins/<plugin-id>")
                 .size(10)
-                .color(MUTED),
+                .style(muted_text),
         ]
         .spacing(6)
         .width(Length::Fill),
@@ -235,6 +290,24 @@ fn settings_tab(app: &App) -> Element<'_, Message> {
             .on_press(message)
             .padding([5, 12])
     };
+
+    let appearance = container(
+        column![
+            text("外观").size(14),
+            row![
+                theme_button(app, prefs::ThemeMode::Light),
+                theme_button(app, prefs::ThemeMode::Dark),
+                theme_button(app, prefs::ThemeMode::System),
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center),
+            hint("主界面和所有面板一起切换；跟随系统由桌面的深色模式决定"),
+        ]
+        .spacing(8),
+    )
+    .padding(10)
+    .width(Length::Fill)
+    .style(card_style);
 
     let startup = container(
         column![
@@ -300,9 +373,24 @@ fn settings_tab(app: &App) -> Element<'_, Message> {
     .width(Length::Fill)
     .style(card_style);
 
-    scrollable(column![startup, close, paths].spacing(10))
+    scrollable(column![appearance, startup, close, paths].spacing(10))
         .width(Length::Fill)
         .height(Length::Fill)
+        .into()
+}
+
+/// One of 白天 / 夜晚 / 跟随系统: the active choice is filled, the others plain.
+fn theme_button(app: &App, mode: prefs::ThemeMode) -> Element<'_, Message> {
+    let active = app.prefs.theme == mode;
+    let mark = if active { "✓ " } else { "" };
+
+    button(text(format!("{mark}{}", mode.label())).size(12))
+        .on_press(Message::SetTheme(mode))
+        .padding([5, 14])
+        .style(move |theme: &Theme, status| match active {
+            true => button::primary(theme, status),
+            false => button::text(theme, status),
+        })
         .into()
 }
 
@@ -336,7 +424,7 @@ fn plugin_list(app: &App) -> Element<'_, Message> {
                         .size(13),
                         text(format!("{} · {state}", slot.id()))
                             .size(10)
-                            .color(MUTED),
+                            .style(muted_text),
                     ]
                     .spacing(2)
                     .width(Length::Fill),
@@ -409,14 +497,14 @@ fn panel_list(app: &App) -> Element<'_, Message> {
                         text(panel.name.clone()).size(13),
                         text(app.kinds.get(&panel.kind).label())
                             .size(10)
-                            .color(MUTED),
+                            .style(muted_text),
                         text(if mounted {
                             "· 已挂载"
                         } else {
                             "· 未挂载"
                         })
                         .size(10)
-                        .color(MUTED),
+                        .style(muted_text),
                         container("").width(Length::Fill),
                         button(text(if mounted { "取下" } else { "挂载" }).size(11))
                             .on_press(Message::ToggleMount(index))
@@ -450,7 +538,7 @@ fn kind_picker(app: &App) -> Element<'_, Message> {
         text("新建面板 · 选择类型").size(12),
         text("类型来自 panels::Kinds 注册表；新增类型不需要改渲染层。")
             .size(10)
-            .color(MUTED),
+            .style(muted_text),
     ]
     .spacing(6);
 
@@ -460,7 +548,7 @@ fn kind_picker(app: &App) -> Element<'_, Message> {
                 button(text(format!("+ {}", kind.label())).size(11))
                     .on_press(Message::CreatePanel(kind.id().to_owned()))
                     .padding([3, 10]),
-                text(kind.description()).size(10).color(MUTED),
+                text(kind.description()).size(10).style(muted_text),
             ]
             .spacing(8)
             .align_y(iced::Alignment::Center),
@@ -483,7 +571,7 @@ fn kind_picker(app: &App) -> Element<'_, Message> {
 /// Stacking order of a panel: 最上层 keeps it above other windows, 最下层 sinks
 /// it to the desktop.
 fn layer_chips<'a>(index: usize, current: PanelLayer) -> Element<'a, Message> {
-    let mut chips = row![text("层级").size(10).color(MUTED)]
+    let mut chips = row![text("层级").size(10).style(muted_text)]
         .spacing(4)
         .width(Length::Fill)
         .align_y(iced::Alignment::Center);
@@ -569,35 +657,35 @@ fn panel_window(app: &App, index: usize, window: window::Id) -> Element<'_, Mess
         .padding(14)
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(panel_bg(alpha).into()),
+        .style(move |theme: &Theme| container::Style {
+            background: Some(panel_bg(theme, alpha).into()),
             border: Border {
                 radius: 14.0.into(),
                 width: 1.0,
-                color: HAIRLINE,
+                color: ink(theme).border,
             },
             shadow: Shadow {
                 color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
                 offset: iced::Vector::new(0.0, 6.0),
                 blur_radius: 24.0,
             },
-            text_color: Some(Color::WHITE),
+            text_color: Some(ink(theme).text),
             ..container::Style::default()
         })
         .into()
 }
 
 fn hint(message: impl Into<String>) -> Element<'static, Message> {
-    text(message.into()).size(12).color(MUTED).into()
+    text(message.into()).size(12).style(muted_text).into()
 }
 
-fn card_style(_theme: &Theme) -> container::Style {
+fn card_style(theme: &Theme) -> container::Style {
     container::Style {
-        background: Some(Color::from_rgba(1.0, 1.0, 1.0, 0.04).into()),
+        background: Some(ink(theme).card.into()),
         border: Border {
             radius: 8.0.into(),
             width: 1.0,
-            color: HAIRLINE,
+            color: ink(theme).border,
         },
         ..container::Style::default()
     }
@@ -661,7 +749,7 @@ fn node_element(ui: &Ui, index: u32, depth: u8) -> Option<Element<'_, Message>> 
             for item in items {
                 list = list.push(
                     row![
-                        text("•").size(13).color(MUTED),
+                        text("•").size(13).style(muted_text),
                         text(item.as_str()).size(13)
                     ]
                     .spacing(6)
@@ -676,8 +764,8 @@ fn node_element(ui: &Ui, index: u32, depth: u8) -> Option<Element<'_, Message>> 
         Node::Divider => container("")
             .width(Length::Fill)
             .height(1)
-            .style(|_theme: &Theme| container::Style {
-                background: Some(HAIRLINE.into()),
+            .style(|theme: &Theme| container::Style {
+                background: Some(ink(theme).border.into()),
                 ..container::Style::default()
             })
             .into(),
@@ -746,30 +834,40 @@ fn alignment(align: Align) -> iced::Alignment {
 
 /// The contract's badge: status drives the palette.
 fn badge_widget<'a>(status: BadgeStatus, label: &'a str) -> Element<'a, Message> {
-    container(text(label).size(12).color(status_color(status)))
-        .padding([2, 8])
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(status_tint(status).into()),
-            border: Border {
-                radius: 999.0.into(),
-                width: 1.0,
-                color: status_color(status),
-            },
-            ..container::Style::default()
-        })
-        .into()
+    container(
+        text(label)
+            .size(12)
+            .style(move |theme: &Theme| iced::widget::text::Style {
+                color: Some(status_color(theme, status)),
+            }),
+    )
+    .padding([2, 8])
+    .style(move |theme: &Theme| container::Style {
+        background: Some(status_tint(theme, status).into()),
+        border: Border {
+            radius: 999.0.into(),
+            width: 1.0,
+            color: status_color(theme, status),
+        },
+        ..container::Style::default()
+    })
+    .into()
 }
 
-fn status_color(status: BadgeStatus) -> Color {
-    match status {
-        BadgeStatus::Ok => Color::from_rgb(0.35, 0.86, 0.55),
-        BadgeStatus::Warn => Color::from_rgb(0.98, 0.72, 0.25),
-        BadgeStatus::Error => Color::from_rgb(0.98, 0.42, 0.42),
+fn status_color(theme: &Theme, status: BadgeStatus) -> Color {
+    let light = matches!(theme, Theme::Light);
+    match (status, light) {
+        (BadgeStatus::Ok, false) => Color::from_rgb(0.35, 0.86, 0.55),
+        (BadgeStatus::Ok, true) => Color::from_rgb(0.05, 0.48, 0.24),
+        (BadgeStatus::Warn, false) => Color::from_rgb(0.98, 0.72, 0.25),
+        (BadgeStatus::Warn, true) => Color::from_rgb(0.62, 0.42, 0.02),
+        (BadgeStatus::Error, false) => Color::from_rgb(0.98, 0.42, 0.42),
+        (BadgeStatus::Error, true) => Color::from_rgb(0.72, 0.15, 0.15),
     }
 }
 
-fn status_tint(status: BadgeStatus) -> Color {
-    let base = status_color(status);
+fn status_tint(theme: &Theme, status: BadgeStatus) -> Color {
+    let base = status_color(theme, status);
     Color::from_rgba(base.r, base.g, base.b, 0.14)
 }
 
@@ -808,7 +906,7 @@ fn panel_header(
 /// resized through explicit `window::drag` / `window::drag_resize` calls.
 fn edit_bar(window: window::Id) -> Element<'static, Message> {
     mouse_area(
-        container(text("✥ 按住拖动窗口").size(11).color(MUTED))
+        container(text("✥ 按住拖动窗口").size(11).style(muted_text))
             .width(Length::Fill)
             .center_x(Length::Fill)
             .padding([4, 6]),
@@ -819,7 +917,7 @@ fn edit_bar(window: window::Id) -> Element<'static, Message> {
 
 fn edit_controls(panel: &PanelSpec, window: window::Id) -> Element<'_, Message> {
     row![
-        text("透明度").size(11).color(MUTED),
+        text("透明度").size(11).style(muted_text),
         slider(PanelSpec::MIN_OPACITY..=1.0, panel.opacity, move |value| {
             Message::OpacityChanged(window, value)
         })
@@ -834,7 +932,7 @@ fn edit_controls(panel: &PanelSpec, window: window::Id) -> Element<'_, Message> 
 }
 
 fn resize_handle(label: &'static str, message: Message) -> Element<'static, Message> {
-    mouse_area(text(label).size(12).color(MUTED))
+    mouse_area(text(label).size(12).style(muted_text))
         .on_press(message)
         .into()
 }
@@ -861,7 +959,7 @@ fn panel_footer(app: &App, index: usize) -> Element<'_, Message> {
         format!("{} · {} 个插件", kind.label(), plugins.len())
     };
 
-    text(status).size(11).color(MUTED).into()
+    text(status).size(11).style(muted_text).into()
 }
 
 /// Shared chrome for the two popups (settings, plugin manager).
@@ -870,14 +968,14 @@ fn popup_card(content: Element<'_, Message>) -> Element<'_, Message> {
         .padding(16)
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(|_theme: &Theme| container::Style {
-            background: Some(Color::from_rgba(0.09, 0.10, 0.14, 0.98).into()),
+        .style(|theme: &Theme| container::Style {
+            background: Some(ink(theme).card.into()),
             border: Border {
                 radius: 12.0.into(),
                 width: 1.0,
-                color: HAIRLINE,
+                color: ink(theme).border,
             },
-            text_color: Some(Color::WHITE),
+            text_color: Some(ink(theme).text),
             ..container::Style::default()
         })
         .into()
@@ -886,7 +984,7 @@ fn popup_card(content: Element<'_, Message>) -> Element<'_, Message> {
 /// The settings popup is its own OS window: the panel surface stays a dashboard.
 fn settings_window(app: &App) -> Element<'_, Message> {
     let Some(slot) = app.scheduler.get(app.selected) else {
-        return container(text("no plugin selected").size(12).color(MUTED))
+        return container(text("no plugin selected").size(12).style(muted_text))
             .padding(16)
             .into();
     };
@@ -895,8 +993,8 @@ fn settings_window(app: &App) -> Element<'_, Message> {
         text("插件设置").size(15),
         text(slot.plugin.manifest.name.clone())
             .size(12)
-            .color(MUTED),
-        text(slot.id().to_owned()).size(10).color(MUTED),
+            .style(muted_text),
+        text(slot.id().to_owned()).size(10).style(muted_text),
     ]
     .spacing(2);
 
@@ -916,14 +1014,14 @@ fn settings_window(app: &App) -> Element<'_, Message> {
     .padding(16)
     .width(Length::Fill)
     .height(Length::Fill)
-    .style(|_theme: &Theme| container::Style {
-        background: Some(Color::from_rgba(0.09, 0.10, 0.14, 0.98).into()),
+    .style(|theme: &Theme| container::Style {
+        background: Some(ink(theme).card.into()),
         border: Border {
             radius: 12.0.into(),
             width: 1.0,
-            color: HAIRLINE,
+            color: ink(theme).border,
         },
-        text_color: Some(Color::WHITE),
+        text_color: Some(ink(theme).text),
         ..container::Style::default()
     })
     .into()
@@ -935,7 +1033,7 @@ fn form_fields(app: &App) -> iced::widget::Column<'_, Message> {
     let mut form = column![].spacing(10).width(Length::Fill);
 
     let Some(slot) = app.scheduler.get(app.selected) else {
-        return form.push(text("no plugin selected").size(12).color(MUTED));
+        return form.push(text("no plugin selected").size(12).style(muted_text));
     };
 
     if let Some(schema) = &slot.plugin.manifest.config {
@@ -945,7 +1043,7 @@ fn form_fields(app: &App) -> iced::widget::Column<'_, Message> {
             let key_owned = key.clone();
             form = form.push(
                 column![
-                    text(label).size(11).color(MUTED),
+                    text(label).size(11).style(muted_text),
                     text_input("", &value)
                         .on_input(move |input| Message::FieldChanged(key_owned.clone(), input))
                         .padding(6)
@@ -961,7 +1059,7 @@ fn form_fields(app: &App) -> iced::widget::Column<'_, Message> {
         let key_owned = spec.key.clone();
         form = form.push(
             column![
-                text(spec.label.clone()).size(11).color(MUTED),
+                text(spec.label.clone()).size(11).style(muted_text),
                 text_input(
                     if spec.required {
                         "required"
