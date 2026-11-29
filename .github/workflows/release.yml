@@ -203,7 +203,7 @@ jobs:
   # clang-cl 做链接，不需要 Windows runner。
   #
   # 关键点：这个 job **不在** release 的 needs 里。交叉编译一旦踩坑，
-  # 主 Release 照常发（Linux 包），Windows 包由 attach-windows 后续补；
+  # 主 Release 照常发（Linux 包），Windows 包由 attach 后续补；
   # 失败会以红色 job 的形式直接暴露，而不是让发布卡住或静默缺包。
   build-windows:
     name: build · windows x86_64 (cross)
