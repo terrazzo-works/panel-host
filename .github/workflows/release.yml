@@ -169,7 +169,11 @@ jobs:
       - name: aarch64 cross linker
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu
+          # libc6-dev-arm64-cross 是必须的：只装 gcc 时交叉 gcc 的 sysroot 里没有
+          # aarch64 的 glibc 头文件，zstd-sys 这类 C 依赖会退回到宿主机的
+          # /usr/include/stdint.h，然后死在 bits/libc-header-start.h。
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -182,6 +186,8 @@ jobs:
       - name: cargo build (aarch64)
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          CXX_aarch64_unknown_linux_gnu: aarch64-linux-gnu-g++
         run: cargo build --release --locked --bin "$BIN" --target aarch64-unknown-linux-gnu
 
       - name: package
