@@ -201,9 +201,6 @@ cargo build --release --bin panel-host --target aarch64-apple-darwin
 
 产物未签名/未公证，首次运行需右键 → 打开，或 `xattr -dr com.apple.quarantine <dir>`。
 
-> 哪天拿到 macOS SDK（自己从 Xcode 里打 `MacOSX*.sdk.tar.xz`），用 `osxcross` 的 job 就能在
-> `ubuntu-latest` 上出 per-arch 包 —— 缺的一直是那份 SDK，不是 runner，也不是工具。
-
 本地复现 Windows 交叉编译：
 
 ```bash
