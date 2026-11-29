@@ -75,22 +75,30 @@ jobs:
 
       - name: build example plugin (needed by the e2e test)
         run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/e2e"
+          git clone --depth 1 https://github.com/terrazzo-works/panel-sdk-rust \
+            "$RUNNER_TEMP/e2e/panel-sdk-rust"
+          git clone --depth 1 https://github.com/terrazzo-works/panel-examples \
+            "$RUNNER_TEMP/e2e/panel-examples"
           cargo build --release --target wasm32-unknown-unknown \
-            --manifest-path panel-examples/gotify-inbox/Cargo.toml
+            --manifest-path "$RUNNER_TEMP/e2e/panel-examples/gotify-inbox/Cargo.toml"
           wasm-tools component new \
-            panel-examples/gotify-inbox/target/wasm32-unknown-unknown/release/gotify_inbox.wasm \
-            -o panel-examples/gotify-inbox/plugin.wasm
+            "$RUNNER_TEMP/e2e/panel-examples/gotify-inbox/target/wasm32-unknown-unknown/release/gotify_inbox.wasm" \
+            -o "$RUNNER_TEMP/e2e/gotify-inbox.wasm"
 
       - name: check the plugin only imports terrazzo-works
         run: |
-          imports="$(wasm-tools component wit panel-examples/gotify-inbox/plugin.wasm | grep -E '^\s+import ')"
+          imports="$(wasm-tools component wit "$RUNNER_TEMP/e2e/gotify-inbox.wasm" | grep -E '^\s+import ')"
           echo "$imports"
           if echo "$imports" | grep -v 'terrazzo-works:plugin/'; then
             echo "::error::plugin imports authority outside terrazzo-works:plugin/*"
             exit 1
           fi
 
-      - name: tests
+      - name: tests (incl. sandbox e2e against the real component)
+        env:
+          TERRAZZO_E2E_PLUGIN: ${{ runner.temp }}/e2e/gotify-inbox.wasm
         run: cargo test --locked
 
   build:
@@ -113,7 +121,7 @@ jobs:
           OUT="${BIN}-${TAG}-x86_64-unknown-linux-gnu"
           mkdir -p "dist/$OUT"
           cp "target/release/$BIN" "dist/$OUT/"
-          cp README.md "LICENSE" "dist/$OUT/" 2>/dev/null || cp README.md "dist/$OUT/"
+          cp README.md LICENSE "dist/$OUT/"
           tar -C dist -czf "dist/$OUT.tar.gz" "$OUT"
           ( cd dist && sha256sum "$OUT.tar.gz" > "$OUT.tar.gz.sha256" )
 

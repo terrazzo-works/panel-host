@@ -463,10 +463,23 @@ mod e2e {
     use std::sync::Arc;
 
     fn gotify_example() -> Option<LoadedPlugin> {
-        let wasm = PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../panel-examples/gotify-inbox/plugin.wasm"
-        ));
+        // CI provides the component explicitly; local runs fall back to the
+        // sibling checkout.
+        let wasm = match std::env::var_os("TERRAZZO_E2E_PLUGIN") {
+            Some(path) => {
+                let path = PathBuf::from(path);
+                assert!(
+                    path.is_file(),
+                    "TERRAZZO_E2E_PLUGIN is set but missing: {}",
+                    path.display()
+                );
+                path
+            }
+            None => PathBuf::from(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../panel-examples/gotify-inbox/plugin.wasm"
+            )),
+        };
         if !wasm.is_file() {
             eprintln!("skipping: {} not built yet", wasm.display());
             return None;
