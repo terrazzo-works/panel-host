@@ -108,11 +108,12 @@ pub struct App {
     pub prefs: prefs::HostPrefs,
 }
 
-/// Tabs of the main window: plugins and panels are managed separately.
+/// Tabs of the main window: one place per kind of thing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Plugins,
     Panels,
+    Settings,
 }
 
 impl Tab {
@@ -120,6 +121,7 @@ impl Tab {
         match self {
             Self::Plugins => "插件",
             Self::Panels => "面板",
+            Self::Settings => "设置",
         }
     }
 }
@@ -170,6 +172,10 @@ pub enum Message {
     ToggleStartMinimized,
     /// Toggle whether the window manager's ✕ minimizes instead of quitting.
     ToggleCloseMinimizes,
+    /// Move the (decoration-less on Windows) main window.
+    DragMain(window::Id),
+    /// Resize the main window from its bottom-right handle.
+    ResizeMain(window::Id, Direction),
     Quit,
     CloseRequested(window::Id),
     Ignored,
@@ -257,15 +263,23 @@ impl App {
 
         // The management window is the app's home.
         // 主界面: the app's home window. Closing it quits the app.
+        //
+        // Windows draws its own title bar in a completely different style, so
+        // the window is decoration-less there and the in-app header does the
+        // dragging. `exit_on_close_request: false` is essential: with the
+        // default, iced closes the window itself as soon as the close request
+        // arrives, which would leave a running process with no window at all
+        // and no taskbar button to come back to.
         let manager = window::Settings {
             size: Size::new(960.0, 700.0),
             min_size: Some(Size::new(680.0, 440.0)),
-            decorations: true,
+            decorations: !cfg!(windows),
             transparent: true,
             resizable: true,
             minimizable: true,
             closeable: true,
             level: Level::Normal,
+            exit_on_close_request: false,
             ..window::Settings::default()
         };
         let (main_id, open_main) = window::open(manager);
@@ -464,6 +478,8 @@ impl App {
                 Task::none()
             }
             Message::Quit => exit(),
+            Message::DragMain(window) => window::drag(window),
+            Message::ResizeMain(window, direction) => window::drag_resize(window, direction),
             Message::CloseRequested(window) => {
                 if Some(window) == self.main_window {
                     // The title bar's ✕ is the only way a user closes the
@@ -541,6 +557,9 @@ impl App {
             resizable: true,
             // 最上层 / 最下层: the panel decides where it sits in the z-order.
             level: level_of(panel.layer),
+            // Closing a panel is bookkeeping (unmount + persist), not a window
+            // destruction raced with the runtime.
+            exit_on_close_request: false,
             ..window::Settings::default()
         };
 
@@ -613,6 +632,8 @@ impl App {
             transparent: true,
             resizable: true,
             level: Level::Normal,
+            // The app clears its own settings state when the popup closes.
+            exit_on_close_request: false,
             ..window::Settings::default()
         };
 

@@ -11,7 +11,7 @@ use iced::{Border, Color, Element, Length, Shadow, Theme};
 
 use crate::panels::{PanelLayer, PanelSpec};
 use crate::runtime::{Align, BadgeStatus, Layout, Node, Ui};
-use crate::{App, Message, Tab};
+use crate::{manifest, panels, prefs, App, Message, Tab};
 
 const HAIRLINE: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.08);
 const MUTED: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.55);
@@ -38,9 +38,22 @@ pub fn view(app: &App, window: window::Id) -> Element<'_, Message> {
 /// Header of the management window, including its own window controls: the
 /// window is decoration-less on some setups, so minimize/quit live in-app.
 fn main_header(app: &App) -> Element<'_, Message> {
+    // Windows draws no title bar for this window, so the empty space between the
+    // title and the counters is the drag handle.
+    let spacer: Element<'_, Message> = match app.main_window {
+        Some(window) => mouse_area(
+            container("")
+                .width(Length::Fill)
+                .height(Length::Fixed(28.0)),
+        )
+        .on_press(Message::DragMain(window))
+        .into(),
+        None => container("").width(Length::Fill).into(),
+    };
+
     let mut bar = row![
         text("Terrazzo Panel").size(20),
-        container("").width(Length::Fill),
+        spacer,
         text(format!(
             "{} 个插件 · {} 个面板 · 每 {}s 轮换",
             app.scheduler.slots().len(),
@@ -69,19 +82,30 @@ fn main_header(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-/// 主界面: the app's home window. Plugins and panels are two tabs — they are
-/// different things (a plugin is code, a panel is where it hangs on the desktop)
-/// and mixing them in one column made both harder to scan.
+/// 主界面: the app's home window. 插件 / 面板 / 设置 are separate tabs — a plugin
+/// is code, a panel is where it hangs on the desktop, and settings belong to the
+/// host itself; mixing them in one column made all three harder to scan.
 fn main_view(app: &App) -> Element<'_, Message> {
     let body = match app.tab {
         Tab::Plugins => plugin_tab(app),
         Tab::Panels => panel_tab(app),
+        Tab::Settings => settings_tab(app),
     };
 
-    let content = column![main_header(app), tab_bar(app), body, startup_row(app)]
+    let mut content = column![main_header(app), tab_bar(app), body]
         .spacing(10)
         .width(Length::Fill)
         .height(Length::Fill);
+
+    if let Some(window) = app.main_window {
+        content = content.push(
+            row![
+                container("").width(Length::Fill),
+                resize_handle("◢", Message::ResizeMain(window, Direction::SouthEast)),
+            ]
+            .width(Length::Fill),
+        );
+    }
 
     popup_card(content.into())
 }
@@ -89,14 +113,11 @@ fn main_view(app: &App) -> Element<'_, Message> {
 /// Tab switcher with a live count per tab.
 fn tab_bar(app: &App) -> Element<'_, Message> {
     let tabs = |tab: Tab| {
-        let label = format!(
-            "{} ({})",
-            tab.label(),
-            match tab {
-                Tab::Plugins => app.scheduler.slots().len(),
-                Tab::Panels => app.panels.panels.len(),
-            }
-        );
+        let label = match tab {
+            Tab::Plugins => format!("{} ({})", tab.label(), app.scheduler.slots().len()),
+            Tab::Panels => format!("{} ({})", tab.label(), app.panels.panels.len()),
+            Tab::Settings => tab.label().to_owned(),
+        };
         let active = app.tab == tab;
 
         button(text(label).size(12))
@@ -108,7 +129,7 @@ fn tab_bar(app: &App) -> Element<'_, Message> {
             })
     };
 
-    row![tabs(Tab::Plugins), tabs(Tab::Panels)]
+    row![tabs(Tab::Plugins), tabs(Tab::Panels), tabs(Tab::Settings)]
         .spacing(6)
         .into()
 }
@@ -205,54 +226,84 @@ fn add_plugin_form(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-/// 启动选项与关闭行为（标题栏 ✕）。
-fn startup_row(app: &App) -> Element<'_, Message> {
+/// 设置 tab: host-level preferences belong to the process, not to any plugin, so
+/// they get their own tab instead of a strip at the bottom of the plugin list.
+fn settings_tab(app: &App) -> Element<'_, Message> {
     let mark = |on: bool| if on { "✓ " } else { "" };
+    let toggle = |label: String, message: Message| {
+        button(text(label).size(12))
+            .on_press(message)
+            .padding([5, 12])
+    };
 
-    let start = row![
-        text("启动").size(12).color(MUTED),
-        button(text(format!("{}开机启动", mark(app.prefs.autostart))).size(11))
-            .on_press(Message::ToggleAutostart)
-            .padding([3, 10]),
-        button(
-            text(format!(
-                "{}启动时最小化（静默）",
-                mark(app.prefs.start_minimized)
-            ))
-            .size(11)
-        )
-        .on_press(Message::ToggleStartMinimized)
-        .padding([3, 10]),
-        text("静默启动只弹出面板，主界面收到系统栏")
-            .size(10)
-            .color(MUTED),
-    ]
-    .spacing(8)
-    .align_y(iced::Alignment::Center);
+    let startup = container(
+        column![
+            text("启动").size(14),
+            row![
+                toggle(
+                    format!("{}开机启动", mark(app.prefs.autostart)),
+                    Message::ToggleAutostart
+                ),
+                toggle(
+                    format!("{}启动时最小化（静默）", mark(app.prefs.start_minimized)),
+                    Message::ToggleStartMinimized
+                ),
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center),
+            hint("开机启动写入 autostart 目录；静默启动只弹出面板，主界面直接收进系统栏"),
+        ]
+        .spacing(8),
+    )
+    .padding(10)
+    .width(Length::Fill)
+    .style(card_style);
 
-    let close = row![
-        text("关闭").size(12).color(MUTED),
-        button(
-            text(format!(
-                "{}✕ 只最小化到系统栏",
-                mark(app.prefs.close_minimizes)
-            ))
-            .size(11)
-        )
-        .on_press(Message::ToggleCloseMinimizes)
-        .padding([3, 10]),
-        text(if app.prefs.close_minimizes {
-            "标题栏 ✕ 只是把主界面收进系统栏，面板继续挂着；退出用上面的 ✕ 按钮"
-        } else {
-            "关闭即退出整个程序；按左边开启只最小化"
-        })
-        .size(10)
-        .color(MUTED),
-    ]
-    .spacing(8)
-    .align_y(iced::Alignment::Center);
+    let close = container(
+        column![
+            text("关闭").size(14),
+            row![toggle(
+                format!("{}✕ 只最小化到系统栏", mark(app.prefs.close_minimizes)),
+                Message::ToggleCloseMinimizes
+            )]
+            .spacing(8)
+            .align_y(iced::Alignment::Center),
+            hint(if app.prefs.close_minimizes {
+                "标题栏 ✕ / Alt+F4 只把主界面收进系统栏，面板继续挂着；标题右侧的 ✕ 按钮仍然直接退出"
+            } else {
+                "关闭即退出整个程序（面板一起关）；打开开关后改为只最小化"
+            }),
+        ]
+        .spacing(8),
+    )
+    .padding(10)
+    .width(Length::Fill)
+    .style(card_style);
 
-    column![start, close].spacing(6).into()
+    let paths = container(
+        column![
+            text("数据").size(14),
+            hint(format!("宿主偏好：{}", prefs::path().display())),
+            hint(format!("面板与挂载状态：{}", panels::path().display())),
+            hint(format!(
+                "插件目录：{}",
+                manifest::default_plugin_root().display()
+            )),
+            hint(format!(
+                "凭据：OS keychain · 版本 {} · 契约 terrazzo-works:plugin/2.0",
+                env!("CARGO_PKG_VERSION")
+            )),
+        ]
+        .spacing(6),
+    )
+    .padding(10)
+    .width(Length::Fill)
+    .style(card_style);
+
+    scrollable(column![startup, close, paths].spacing(10))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }
 
 /// One row per plugin: enable/disable and open its settings popup.
@@ -773,22 +824,18 @@ fn edit_controls(panel: &PanelSpec, window: window::Id) -> Element<'_, Message> 
             Message::OpacityChanged(window, value)
         })
         .width(Length::Fill),
-        resize_handle("↔", window, Direction::East),
-        resize_handle("↕", window, Direction::South),
-        resize_handle("◢", window, Direction::SouthEast),
+        resize_handle("↔", Message::ResizePanel(window, Direction::East)),
+        resize_handle("↕", Message::ResizePanel(window, Direction::South)),
+        resize_handle("◢", Message::ResizePanel(window, Direction::SouthEast)),
     ]
     .spacing(8)
     .align_y(iced::Alignment::Center)
     .into()
 }
 
-fn resize_handle(
-    label: &'static str,
-    window: window::Id,
-    direction: Direction,
-) -> Element<'static, Message> {
+fn resize_handle(label: &'static str, message: Message) -> Element<'static, Message> {
     mouse_area(text(label).size(12).color(MUTED))
-        .on_press(Message::ResizePanel(window, direction))
+        .on_press(message)
         .into()
 }
 
