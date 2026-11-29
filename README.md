@@ -50,7 +50,7 @@ TERRAZZO_PLUGIN_DIR=./plugins cargo run   # 否则读 $XDG_DATA_HOME/terrazzo/pl
 
 | 类型 | tag | 基线 |
 | --- | --- | --- |
-| 预览版 | `vX.Y.0-preview.N` | 最近的任意 tag；打在 `main`；prerelease |
+| 预览版 | `vX.Y.Z-preview.N` | 最近的任意 tag；打在 `main`；prerelease（`vX.Y.0-preview.N` 是最常见形态） |
 | 正式版 | `vX.Y.0` | 上一个正式/补丁版（等于汇总整个预览期）；打在 `main` |
 | 补丁版 | `vX.Y.Z`（Z≥1） | 上一个正式/补丁版；打在 `main` 或 `release/X.Y`；要求 `vX.Y.0` 已存在 |
 
@@ -79,7 +79,7 @@ GitHub 的 Releases 列表按 **tag 名字典序**排，不按发布时间，所
 
 - 手动触发默认 `dry_run=true`，只打印不删；
 - `--retention-days` 可调，`0` 表示正式版一发就清理；
-- 只处理 `vX.Y.0-preview.N`，绝不碰正式版 `vX.Y.0` / 补丁版 `vX.Y.Z`。
+- 只处理 `vX.Y.Z-preview.N`，绝不碰正式版 `vX.Y.0` / 补丁版 `vX.Y.Z`。
 
 ```bash
 ./scripts/prune-previews.sh --dry-run --retention-days 14

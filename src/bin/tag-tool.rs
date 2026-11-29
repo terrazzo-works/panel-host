@@ -18,7 +18,7 @@ pub struct Tag {
     pub major: u64,
     pub minor: u64,
     pub patch: u64,
-    /// `Some(n)` for `vX.Y.0-preview.n`.
+    /// `Some(n)` for `vX.Y.Z-preview.n`.
     pub preview: Option<u64>,
 }
 
@@ -57,11 +57,6 @@ impl Tag {
                 if digits.len() > 1 && digits.starts_with('0') {
                     return Err(format!(
                         "`{raw}`: numeric pre-release identifiers must not have leading zeroes"
-                    ));
-                }
-                if patch != 0 {
-                    return Err(format!(
-                        "`{raw}`: previews must target patch 0 (vX.Y.0-preview.N)"
                     ));
                 }
                 Some(number(digits, raw)?)
@@ -227,7 +222,10 @@ fn main() {
 
 fn render(tag: &Tag) -> String {
     match tag.preview {
-        Some(preview) => format!("v{}.{}.0-preview.{preview}", tag.major, tag.minor),
+        Some(preview) => format!(
+            "v{}.{}.{}-preview.{preview}",
+            tag.major, tag.minor, tag.patch
+        ),
         None => format!("v{}.{}.{}", tag.major, tag.minor, tag.patch),
     }
 }
@@ -263,7 +261,15 @@ mod tests {
         assert!(Tag::parse("0.2.0").is_err());
         assert!(Tag::parse("v0.2").is_err());
         assert!(Tag::parse("v0.2.0-beta.1").is_err());
-        assert!(Tag::parse("v0.2.1-preview.1").is_err());
+    }
+
+    #[test]
+    fn previews_may_target_any_patch() {
+        // Needed for the very first release line: v0.0.1-preview.N.
+        let tag = Tag::parse("v0.0.1-preview.1").unwrap();
+        assert_eq!(tag.kind(), "preview");
+        assert!(tag.is_prerelease());
+        assert_eq!(render(&tag), "v0.0.1-preview.1");
     }
 
     #[test]

@@ -5,7 +5,7 @@
 #   scripts/prune-previews.sh [--apply] [--retention-days N] [--repo owner/name]
 #
 # Rules:
-#   * only `vX.Y.0-preview.N` releases are candidates
+#   * only `vX.Y.Z-preview.N` releases are candidates (any patch level)
 #   * the stable release `vX.Y.0` must exist and be published at least
 #     `--retention-days` days ago (`0` = prune as soon as the stable ships)
 #   * stable (`vX.Y.0`) and patch (`vX.Y.Z`, Z>=1) releases are never touched
@@ -55,12 +55,12 @@ KEPT=0
 
 while IFS= read -r tag; do
     [ -n "$tag" ] || continue
-    # Only vX.Y.0-preview.N
-    if ! printf '%s' "$tag" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.0-preview\.(0|[1-9][0-9]*)$'; then
+    # Only vX.Y.Z-preview.N
+    if ! printf '%s' "$tag" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-preview\.(0|[1-9][0-9]*)$'; then
         continue
     fi
 
-    stable="$(printf '%s' "$tag" | sed -E 's/^v([0-9]+\.[0-9]+)\.0-preview\.[0-9]+$/v\1.0/')"
+    stable="$(printf '%s' "$tag" | sed -E 's/^(v[0-9]+\.[0-9]+\.[0-9]+)-preview\.[0-9]+$/\1/')"
 
     if ! printf '%s\n' "$STABLES" | grep -qxF "$stable"; then
         echo "keep   $tag (no stable $stable yet)"

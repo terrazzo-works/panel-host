@@ -1,6 +1,6 @@
 [package]
 name = "panel-host"
-version = "0.1.0"
+version = "0.0.1"
 edition = "2021"
 description = "Terrazzo Panel host: transparent borderless desktop panel with a Wasm component plugin runtime"
 license = "MIT"

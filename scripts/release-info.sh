@@ -5,7 +5,7 @@
 #
 # Tag policy (see README "发版"):
 #
-#   vX.Y.0-preview.N  preview  · must be on main · baseline = nearest previous tag
+#   vX.Y.Z-preview.N  preview  · must be on main · baseline = nearest previous tag
 #   vX.Y.0            stable   · must be on main · baseline = previous stable/patch
 #   vX.Y.Z (Z>=1)     patch    · main or release/X.Y · requires vX.Y.0 to exist
 #
@@ -43,8 +43,8 @@ die()  { fail "$*"; }
 [ -n "$TAG" ] || { usage >&2; exit 2; }
 
 CORE_RE='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
-PREVIEW_RE='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.0-preview\.(0|[1-9][0-9]*)$'
-PADDED_PREVIEW_RE='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.0-preview\.0[0-9]+$'
+PREVIEW_RE='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-preview\.(0|[1-9][0-9]*)$'
+PADDED_PREVIEW_RE='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-preview\.0[0-9]+$'
 
 if printf '%s' "$TAG" | grep -Eq "$PREVIEW_RE"; then
     KIND="preview"
@@ -55,7 +55,7 @@ else
     if printf '%s' "$TAG" | grep -Eq "$PADDED_PREVIEW_RE"; then
         die "tag '$TAG' pads the preview number with a leading zero; SemVer forbids it (write preview.10, not preview.010) — refusing to release"
     fi
-    die "tag '$TAG' must look like vX.Y.0-preview.N, vX.Y.0 or vX.Y.Z"
+    die "tag '$TAG' must look like vX.Y.Z-preview.N, vX.Y.0 or vX.Y.Z"
 fi
 
 CORE="${TAG%%-*}"

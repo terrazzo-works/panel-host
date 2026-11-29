@@ -489,7 +489,7 @@ mod e2e {
             manifest: PluginManifest {
                 id: "works.terrazzo.gotify-inbox".into(),
                 name: "Gotify Inbox".into(),
-                version: "0.1.0".into(),
+                version: "0.0.1".into(),
                 api_version: "1.0".into(),
                 description: None,
                 entry: "plugin.wasm".into(),
