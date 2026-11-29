@@ -15,7 +15,7 @@ Terrazzo Panel 的桌面宿主：Rust + **Iced 0.14** 的透明无边框面板�
 | 沙箱运行时 | Wasmtime 48 组件模型；每次 `fetch` 新建 Store + 三重预算 |
 | 调度 | `Unloaded → Running → Idle → Faulted` + 指数退避 |
 | 插件配置 | manifest `config` 表单（独立窗口）+ OS keychain 凭据 + HTTP allowlist |
-| 发版 | tag 即发版；Linux / Windows / macOS 全部在 `ubuntu-latest` 交叉编译 + notes 自动汇总 |
+| 发版 | tag 即发版；Linux + Windows 均在 `ubuntu-latest` 交叉编译，macOS 本地构建；notes 自动汇总 |
 
 ## 模块
 
@@ -126,13 +126,13 @@ TERRAZZO_PLUGIN_DIR=./plugins cargo run   # 否则读 $XDG_DATA_HOME/terrazzo/pl
 创建 Release。Release notes 由 GitHub `releases/generate-notes` 自动汇总
 **上一基线到当前 tag 之间的 PR 与 commits**。
 
-CI 产物 —— **全部在 `ubuntu-latest` 上产出，没有 windows/macos runner**：
+CI 产物 —— **全部在 `ubuntu-latest` 上产出，没有 windows / macos runner**：
 
 | 平台 | 怎么出来的 | target | 包 |
 | --- | --- | --- | --- |
 | Linux x86_64 | 原生编译 | `x86_64-unknown-linux-gnu` | `.tar.gz` |
 | Windows x86_64 | `cargo xwin`（下载 MSVC CRT/SDK，`clang-cl` 链接） | `x86_64-pc-windows-msvc` | `.zip` |
-| macOS aarch64 / x86_64 | `osxcross`（用你提供的 Apple SDK 压缩包 + clang 生成 Mach-O） | `aarch64-apple-darwin` / `x86_64-apple-darwin` | `.tar.gz` ×2 |
+| macOS | **不在 CI 产出**，见下节；本地 `cargo build` | `aarch64-apple-darwin` / `x86_64-apple-darwin` | 自己打 |
 
 每个包旁边都有 `.sha256`。
 
@@ -142,48 +142,40 @@ CI 产物 —— **全部在 `ubuntu-latest` 上产出，没有 windows/macos ru
 
 ```
 validate ──► test ──► build-linux   ──► release（Linux 包 + notes）
-                   ├─► build-windows ──► attach-windows（zip 补传）
-                   └─► build-macos   ──► attach-macos（两个 per-arch 包补传）
+                   └─► build-windows ──► attach-windows（zip 补传）
 ```
 
 - `build-linux` 是唯一硬依赖：交叉编译踩坑时 Release 照发（Linux 包先到），
-  Windows / macOS 包由 `attach-*` 在成功后 `gh release upload --clobber` 补上，**互不阻塞**。
+  Windows 包由 `attach-windows` 在成功后 `gh release upload --clobber` 补上，**互不阻塞**。
 - 若 Windows 交叉编译不稳，退路是 `x86_64-pc-windows-gnu` + mingw-w64（同样在 Linux 上编）。
 
-### macOS 交叉编译（唯一的前提：Apple SDK）
+### 为什么 macOS 不在 CI 里
 
-macOS 与 Windows 的区别只有一点：**框架库**。Rust 能给 `apple-darwin` 出目标码，但
-Cocoa / AppKit / Metal / QuartzCore / CoreGraphics 这些 framework 的 `.tbd` 只存在于 Xcode 的
-`MacOSX*.sdk` 里，任何 Linux 侧工具链都不会自带（`cargo-zigbuild` 也不行，zig 只带 libc stub）。
-所以走 `osxcross`：它把 SDK 里的框架/头文件摆好，再用 clang 生成 Mach-O。
+Windows 能跨，是因为 `cargo xwin` 补的只是**链接期**的 CRT/SDK，wgpu/winit 用到的 Windows API
+全在 `windows` crate 里（纯 Rust）。macOS 不一样：Cocoa / AppKit / Metal / QuartzCore / CoreGraphics
+这些 framework 的 `.tbd` 只存在于 Xcode 的 `MacOSX*.sdk`，任何 Linux 侧工具链都不带
+（`cargo-zigbuild` 也不行，zig 只带 libc stub）。没有 SDK 就没有 Mach-O 可执行文件，
+而 Apple 的许可不允许把 SDK 塞进公开仓库。
 
-配置（一次性）：
+所以现状是：**CI 出 Linux + Windows 两个包，macOS 本地构建**。
 
-1. 从你自己的 Xcode 里打包 SDK，例如 `MacOSX14.0.sdk.tar.xz`（**许可归你，不要公开分发**），
-   放到一个私有可下载地址；
-2. 仓库 secret `MACOS_SDK_URL` = 该地址；
-3. 仓库变量 `MACOS_CROSS=1`（Settings → Variables）。
-
-之后打 tag 就会在 `ubuntu-latest` 上顺带产出 `aarch64-apple-darwin` 与 `x86_64-apple-darwin` 两个包。
-没设变量时 `build-macos` 直接 skip：不报错、不占时间，Release 只发 Linux/Windows。
-
-> secrets 不能用在 job-level `if` 里，所以开关用仓库变量 `MACOS_CROSS`，SDK 地址用 secret。
-> 不生成 universal 单包是因为 `lipo` 属于 cctools、不在标准 SDK 里；两个 per-arch 包更省事。
+```bash
+rustup target add aarch64-apple-darwin      # Apple Silicon
+cargo build --release --bin panel-host --target aarch64-apple-darwin
+# Intel 机器用 --target x86_64-apple-darwin
+```
 
 产物未签名/未公证，首次运行需右键 → 打开，或 `xattr -dr com.apple.quarantine <dir>`。
 
-本地复现两条交叉编译：
+> 如果以后拿到 macOS SDK（自己从 Xcode 里打 `MacOSX*.sdk.tar.xz`），把 `osxcross` 的 job 加回来
+> 就能在 `ubuntu-latest` 上出两个 per-arch 包 —— 前提一直是那份 SDK，不是 runner。
+
+本地复现 Windows 交叉编译：
 
 ```bash
-# Windows
 rustup target add x86_64-pc-windows-msvc
 cargo install --locked cargo-xwin          # 需要 clang / lld
 cargo xwin build --release --bin panel-host --target x86_64-pc-windows-msvc
-
-# macOS（需要先把 SDK 交给 osxcross）
-UNATTENDED=1 ./osxcross/build.sh
-rustup target add aarch64-apple-darwin
-cargo build --release --bin panel-host --target aarch64-apple-darwin
 ```
 
 > `x11` / `wayland` 由 iced 的 `default` feature 启用，而 winit 把 `x11-dl` / `wayland-sys`

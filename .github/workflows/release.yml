@@ -194,97 +194,6 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  # macOS 也在 ubuntu-latest 上交叉编译 —— 但**必须**有 Apple SDK：
-  # Rust 能给 apple-darwin 出目标码，却给不出 macOS 的框架（Cocoa / AppKit / Metal /
-  # QuartzCore / CoreGraphics…），这些只能来自 Xcode 的 SDK。osxcross 的作用就是
-  # 用「你自己提供的 SDK 压缩包 + clang」在 Linux 上生成 Mach-O 可执行文件。
-  #
-  # 因此这个 job 由仓库变量 MACOS_CROSS=1 控制（secrets 不能在 job-level `if` 里用）：
-  #   - 变量未设置 → job skip，Release 只发 Linux/Windows，不报错、不占时间；
-  #   - 变量为 1 且 secret MACOS_SDK_URL 指向一个 MacOSX*.sdk.tar.xz → 产出两个
-  #     per-arch 包（apple-silicon / intel），由 attach-macos 补进 Release。
-  #
-  # 不生成 universal 单包：那需要 lipo，而 cctools 的 lipo 不在标准 SDK 里；
-  # 两个 per-arch 包更省事、也更容易排查。
-  build-macos:
-    name: cross-build apple-darwin (osxcross, on linux)
-    needs: [validate, test]
-    if: ${{ vars.MACOS_CROSS == '1' }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: install osxcross toolchain
-        env:
-          SDK_URL: ${{ secrets.MACOS_SDK_URL }}
-        run: |
-          set -euo pipefail
-          if [ -z "${SDK_URL:-}" ]; then
-            echo "::error::MACOS_CROSS=1 但没有设置 secret MACOS_SDK_URL（MacOSX*.sdk.tar.xz 的地址）"
-            exit 1
-          fi
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            clang cmake libssl-dev libxml2-dev zlib1g-dev libbz2-dev liblzma-dev xz-utils curl
-          git clone --depth 1 https://github.com/tpoechtrager/osxcross "$RUNNER_TEMP/osxcross"
-          mkdir -p "$RUNNER_TEMP/osxcross/tarballs"
-          curl -fL "$SDK_URL" -o "$RUNNER_TEMP/osxcross/tarballs/$(basename "$SDK_URL")"
-          cd "$RUNNER_TEMP/osxcross"
-          UNATTENDED=1 ENABLE_ARCHS="arm64 x86_64" ./build.sh
-          echo "$PWD/target/bin" >> "$GITHUB_PATH"
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: apple-darwin-osxcross
-
-      - name: point cargo at the osxcross clang wrappers
-        run: |
-          set -euo pipefail
-          bindir="${RUNNER_TEMP}/osxcross/target/bin"
-          arm="$(ls "$bindir" | grep -E '^aarch64-apple-darwin[0-9.]*-clang$' | head -n1)"
-          intel="$(ls "$bindir" | grep -E '^x86_64-apple-darwin[0-9.]*-clang$' | head -n1)"
-          test -n "$arm" && test -n "$intel"
-          {
-            echo "[target.aarch64-apple-darwin]"
-            echo "linker = \"$arm\""
-            echo "[target.x86_64-apple-darwin]"
-            echo "linker = \"$intel\""
-          } >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
-          cat "${CARGO_HOME:-$HOME/.cargo}/config.toml"
-
-      - name: cargo build (both slices)
-        env:
-          MACOSX_DEPLOYMENT_TARGET: "11.0"
-        run: |
-          set -euo pipefail
-          cargo build --release --locked --bin "$BIN" --target aarch64-apple-darwin
-          cargo build --release --locked --bin "$BIN" --target x86_64-apple-darwin
-
-      - name: package
-        shell: bash
-        run: |
-          set -euo pipefail
-          for target in aarch64-apple-darwin x86_64-apple-darwin; do
-            OUT="${BIN}-${GITHUB_REF_NAME}-${target}"
-            mkdir -p "dist/$OUT"
-            cp "target/$target/release/${BIN}" "dist/$OUT/"
-            cp README.md LICENSE "dist/$OUT/"
-            tar -C dist -czf "dist/$OUT.tar.gz" "$OUT"
-            ( cd dist && shasum -a 256 "$OUT.tar.gz" > "$OUT.tar.gz.sha256" )
-            file "dist/$OUT/${BIN}" || true
-          done
-          ls -l dist
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: dist-macos
-          path: dist/*
-          if-no-files-found: error
-
   release:
     name: publish release
     needs: [validate, build-linux]
@@ -335,8 +244,7 @@ jobs:
             echo "| --- | --- |"
             echo "| Linux x86_64 | \`$BIN-$TAG-x86_64-unknown-linux-gnu.tar.gz\` |"
             echo "| Windows x86_64 | \`$BIN-$TAG-x86_64-pc-windows-msvc.zip\` |"
-            echo "| macOS aarch64 | \`$BIN-$TAG-aarch64-apple-darwin.tar.gz\`（需开启 MACOS_CROSS）|"
-            echo "| macOS x86_64 | \`$BIN-$TAG-x86_64-apple-darwin.tar.gz\`（需开启 MACOS_CROSS）|"
+            echo "| macOS | 本机构建（Linux 交叉需要 Apple SDK，CI 不提供）|"
             echo ""
             cat generated.md
             echo ""
@@ -405,36 +313,6 @@ jobs:
         run: |
           {
             echo "### Windows 交叉编译产物已附加"
-            echo ""
-            ls -l dist
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  # macOS 包同理：osxcross 交叉编译完成后补进 Release。
-  # 未开启 MACOS_CROSS 时 build-macos 为 skipped，这里自然也不会跑。
-  attach-macos:
-    name: attach macos tarballs
-    needs: [build-macos, release]
-    if: ${{ needs.build-macos.result == 'success' }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: dist-macos
-          path: dist
-
-      - name: upload to release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          ls -l dist
-          gh release upload "$GITHUB_REF_NAME" dist/* \
-            --clobber -R "$GITHUB_REPOSITORY"
-
-      - name: summary
-        run: |
-          {
-            echo "### macOS 交叉编译产物已附加"
             echo ""
             ls -l dist
           } >> "$GITHUB_STEP_SUMMARY"
