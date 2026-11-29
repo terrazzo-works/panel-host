@@ -1,0 +1,27 @@
+name: probe-macos
+
+# 一次性探针：确认这个仓库/组织到底能不能排到 GitHub 托管的 macOS runner。
+# 之前 release.yml 里加过 macos-14 的 job，报
+#   `configuration 'macos-14-arm64-us-default' is not supported`
+# 所以这次只做一件最轻的事：起一个 macos-latest，打印 uname 和 Xcode 版本。
+# 手动触发，验证完就可以删。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: probe macos-latest
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: uname
+        run: |
+          uname -a
+          sw_vers || true
+          xcodebuild -version || true
+          rustc --version || true
+          echo "runner arch: $(uname -m)"
