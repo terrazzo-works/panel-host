@@ -4,6 +4,8 @@ version = "0.0.1"
 edition = "2021"
 description = "Terrazzo Panel host: transparent borderless desktop panel with a Wasm component plugin runtime"
 license = "MIT"
+# Two binaries ship from this crate; `cargo run` boots the host, not the tag tool.
+default-run = "panel-host"
 
 [dependencies]
 # iced's `default` feature set already enables the Linux X11/Wayland backends,
