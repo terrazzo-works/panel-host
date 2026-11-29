@@ -80,6 +80,10 @@ TERRAZZO_PLUGIN_DIR=./plugins cargo run   # 否则读 $XDG_DATA_HOME/terrazzo/pl
 每个包旁边都有 `.sha256`。macOS 产物未签名/未公证，首次运行需右键 → 打开，
 或 `xattr -dr com.apple.quarantine <dir>`。
 
+> 两个 macOS target 都在 `macos-13`（Intel）上构建，Apple Silicon 用 rustup 交叉编译：
+> 本仓库拿不到 `macos-14` arm64 runner。macOS job 标记为 `continue-on-error`，
+> runner 分配失败时不会阻塞 Linux / Windows 产物发布。
+
 > `x11` / `wayland` 由 iced 的 `default` feature 启用，而 winit 把 `x11-dl` / `wayland-sys`
 > 限定在 Linux-only 的 target 依赖表里 —— 所以同一套 feature 在 Windows/macOS 上也不会拉进 Linux 后端。
 > （之前只有 Linux 产物，纯粹是因为 `build` job 只跑 `ubuntu-latest` 且硬编码了 triple。）

@@ -112,10 +112,17 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+          # Apple Silicon is cross-compiled from the Intel runner: the
+          # `macos-14` arm64 label is not provisioned for this repository, and
+          # rustup can target aarch64 from x86_64 macOS just fine.
           - os: macos-13
             target: x86_64-apple-darwin
-          - os: macos-14
+            best_effort: true
+          - os: macos-13
             target: aarch64-apple-darwin
+            best_effort: true
+    # macOS runner allocation is unreliable here; never block a release on it.
+    continue-on-error: ${{ matrix.best_effort == true }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
