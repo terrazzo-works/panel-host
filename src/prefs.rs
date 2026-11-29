@@ -27,6 +27,11 @@ pub struct HostPrefs {
     /// Start with the main window minimized; only the mounted panels show up.
     #[serde(default)]
     pub start_minimized: bool,
+    /// The window manager's ✕ minimizes the main window to the taskbar instead
+    /// of quitting: panels keep hanging on the desktop and the process stays
+    /// alive, so a workspace survives an accidental close.
+    #[serde(default)]
+    pub close_minimizes: bool,
 }
 
 pub fn path() -> PathBuf {
@@ -143,15 +148,18 @@ mod tests {
         let prefs = HostPrefs {
             autostart: true,
             start_minimized: true,
+            close_minimizes: true,
         };
         let raw = serde_json::to_string(&prefs).unwrap();
         let parsed: HostPrefs = serde_json::from_str(&raw).unwrap();
         assert!(parsed.autostart);
         assert!(parsed.start_minimized);
+        assert!(parsed.close_minimizes);
 
         // Missing fields must default to "off" so an older host.json still loads.
         let parsed: HostPrefs = serde_json::from_str("{}").unwrap();
         assert!(!parsed.autostart);
         assert!(!parsed.start_minimized);
+        assert!(!parsed.close_minimizes);
     }
 }

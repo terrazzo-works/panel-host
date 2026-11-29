@@ -104,7 +104,7 @@ pub struct App {
     runtime: Arc<Runtime>,
     credentials: Arc<dyn CredentialStore>,
     inbox: Arc<Mutex<Vec<JobResult>>>,
-    /// Host-level preferences: autostart and silent start.
+    /// Host-level preferences: autostart, silent start and close behaviour.
     pub prefs: prefs::HostPrefs,
 }
 
@@ -168,6 +168,8 @@ pub enum Message {
     ToggleAutostart,
     /// Toggle starting with the main window minimized.
     ToggleStartMinimized,
+    /// Toggle whether the window manager's ✕ minimizes instead of quitting.
+    ToggleCloseMinimizes,
     Quit,
     CloseRequested(window::Id),
     Ignored,
@@ -452,9 +454,25 @@ impl App {
                 );
                 Task::none()
             }
+            Message::ToggleCloseMinimizes => {
+                self.prefs.close_minimizes = !self.prefs.close_minimizes;
+                self.save_prefs();
+                info!(
+                    close_minimizes = self.prefs.close_minimizes,
+                    "prefs changed"
+                );
+                Task::none()
+            }
             Message::Quit => exit(),
             Message::CloseRequested(window) => {
                 if Some(window) == self.main_window {
+                    // The title bar's ✕ is the only way a user closes the
+                    // window without meaning to quit, so the preference is
+                    // honoured here (the in-app ✕ always quits).
+                    if self.prefs.close_minimizes {
+                        info!("main window minimized to the taskbar, panels stay mounted");
+                        return window::minimize(window, true);
+                    }
                     info!("main window closed, shutting down");
                     return exit();
                 }

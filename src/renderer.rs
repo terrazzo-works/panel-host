@@ -205,11 +205,11 @@ fn add_plugin_form(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-/// Autostart and silent (minimized) start.
+/// 启动选项与关闭行为（标题栏 ✕）。
 fn startup_row(app: &App) -> Element<'_, Message> {
     let mark = |on: bool| if on { "✓ " } else { "" };
 
-    row![
+    let start = row![
         text("启动").size(12).color(MUTED),
         button(text(format!("{}开机启动", mark(app.prefs.autostart))).size(11))
             .on_press(Message::ToggleAutostart)
@@ -223,13 +223,36 @@ fn startup_row(app: &App) -> Element<'_, Message> {
         )
         .on_press(Message::ToggleStartMinimized)
         .padding([3, 10]),
-        text("静默启动只弹出面板，主界面收到任务栏")
+        text("静默启动只弹出面板，主界面收到系统栏")
             .size(10)
             .color(MUTED),
     ]
     .spacing(8)
-    .align_y(iced::Alignment::Center)
-    .into()
+    .align_y(iced::Alignment::Center);
+
+    let close = row![
+        text("关闭").size(12).color(MUTED),
+        button(
+            text(format!(
+                "{}✕ 只最小化到系统栏",
+                mark(app.prefs.close_minimizes)
+            ))
+            .size(11)
+        )
+        .on_press(Message::ToggleCloseMinimizes)
+        .padding([3, 10]),
+        text(if app.prefs.close_minimizes {
+            "标题栏 ✕ 只是把主界面收进系统栏，面板继续挂着；退出用上面的 ✕ 按钮"
+        } else {
+            "关闭即退出整个程序；按左边开启只最小化"
+        })
+        .size(10)
+        .color(MUTED),
+    ]
+    .spacing(8)
+    .align_y(iced::Alignment::Center);
+
+    column![start, close].spacing(6).into()
 }
 
 /// One row per plugin: enable/disable and open its settings popup.
