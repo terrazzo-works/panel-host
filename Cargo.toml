@@ -22,7 +22,17 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # 插件安装：原生文件/目录选择 + http 下载 + 解包。rfd 走 XDG portal 而不是
 # GTK3，交叉编译时不用装 gtk 开发包。
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
-ureq = { version = "3", default-features = false, features = ["rustls"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 tar = "0.4"
 flate2 = "1"
+
+# HTTP 下载的 TLS 后端按目标选：
+# - aarch64 Windows：rustls 的 ring 后端要拿 clang 编汇编，而 cargo-xwin 给的
+#   是 clang-cl 风格的 `/imsvc` 参数，汇编这一步直接失败。这一目标改用系统 TLS
+#   （SChannel），纯 FFI，不需要 C 工具链。
+# - 其余平台：rustls + webpki-roots，不依赖系统证书库。
+[target.'cfg(all(windows, target_arch = "aarch64"))'.dependencies]
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+
+[target.'cfg(not(all(windows, target_arch = "aarch64")))'.dependencies]
+ureq = { version = "3", default-features = false, features = ["rustls"] }
