@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use iced::window::{self, Direction, Level, Mode, Position};
-use iced::{exit, Color, Point, Size, Subscription, Task, Theme};
+use iced::{exit, mouse, Color, Point, Size, Subscription, Task, Theme};
 use tracing::{info, warn};
 
 use crate::manifest::LoadedPlugin;
@@ -108,6 +108,24 @@ pub struct App {
     inbox: Arc<Mutex<Vec<JobResult>>>,
     /// Host-level preferences: autostart, silent start and close behaviour.
     pub prefs: prefs::HostPrefs,
+    /// A window move in flight, tracked by hand on platforms whose native move
+    /// loop ignores decoration-less windows.
+    drag: Option<WindowDrag>,
+}
+
+/// Incremental window move.
+///
+/// `window::drag` hands the move to the OS, which is smooth but not honoured
+/// everywhere for a window without a title bar. Windows gets this instead: every
+/// cursor event shifts the window by the delta since the previous one, so a
+/// dropped event only costs one frame of accuracy instead of desynchronising the
+/// window from the pointer.
+struct WindowDrag {
+    window: window::Id,
+    /// Cursor position (window-local) at the previous move event.
+    cursor: Option<Point>,
+    /// Current outer position of the window; `None` until the compositor says.
+    origin: Option<Point>,
 }
 
 /// Tabs of the main window: one place per kind of thing.
@@ -180,6 +198,12 @@ pub enum Message {
     DragMain(window::Id),
     /// Resize the main window from its bottom-right handle.
     ResizeMain(window::Id, Direction),
+    /// Cursor moved while a manual window move is in flight.
+    CursorAt(Point),
+    /// The compositor reported a window position (start of a manual move).
+    DragOrigin(Option<Point>),
+    /// The left button came up: the manual move is over.
+    DragEnded,
     Quit,
     CloseRequested(window::Id),
     Ignored,
@@ -262,6 +286,7 @@ impl App {
             credentials: Arc::from(settings::open_credential_store()),
             inbox: Arc::new(Mutex::new(Vec::new())),
             prefs: prefs::load(),
+            drag: None,
         };
         app.pump(now);
 
@@ -337,7 +362,7 @@ impl App {
                 }
                 Task::none()
             }
-            Message::DragPanel(window) => window::drag(window),
+            Message::DragPanel(window) => self.begin_drag(window),
             Message::ResizePanel(window, direction) => window::drag_resize(window, direction),
             Message::OpacityChanged(window, opacity) => {
                 if let Some(index) = self.panel_for_window(window) {
@@ -488,8 +513,23 @@ impl App {
                 Task::none()
             }
             Message::Quit => exit(),
-            Message::DragMain(window) => window::drag(window),
+            Message::DragMain(window) => self.begin_drag(window),
             Message::ResizeMain(window, direction) => window::drag_resize(window, direction),
+            Message::DragOrigin(position) => {
+                if let Some(drag) = self.drag.as_mut() {
+                    drag.origin = position;
+                    // The pointer may have moved while the compositor was
+                    // answering: take a fresh baseline so the window does not
+                    // jump on the next event.
+                    drag.cursor = None;
+                }
+                Task::none()
+            }
+            Message::CursorAt(position) => self.drag_cursor(position),
+            Message::DragEnded => {
+                self.drag = None;
+                Task::none()
+            }
             Message::CloseRequested(window) => {
                 if Some(window) == self.main_window {
                     // The title bar's ✕ is the only way a user closes the
@@ -772,6 +812,45 @@ impl App {
         }
     }
 
+    /// Starts moving `window` from a press on its header / edit bar.
+    ///
+    /// Linux and macOS let the compositor drag the window (`window::drag`), which
+    /// is smooth and handles snapping. Windows gets a manual move: its native
+    /// move loop is started on behalf of a *caption*, and a decoration-less
+    /// window has none, so the request is silently dropped there.
+    fn begin_drag(&mut self, window: window::Id) -> Task<Message> {
+        if !cfg!(windows) {
+            return window::drag(window);
+        }
+
+        self.drag = Some(WindowDrag {
+            window,
+            cursor: None,
+            origin: None,
+        });
+        window::position(window).map(Message::DragOrigin)
+    }
+
+    /// One cursor sample of a manual move: shift the window by the delta since
+    /// the previous sample.
+    fn drag_cursor(&mut self, position: Point) -> Task<Message> {
+        let Some(drag) = self.drag.as_mut() else {
+            return Task::none();
+        };
+
+        // First sample (or the first one after a late origin) is the baseline.
+        let Some(previous) = drag.cursor.replace(position) else {
+            return Task::none();
+        };
+        let Some(origin) = drag.origin else {
+            return Task::none();
+        };
+
+        let target = shift(origin, previous, position);
+        drag.origin = Some(target);
+        window::move_to(drag.window, target)
+    }
+
     /// Hides or re-shows every mounted panel without changing `mounted`.
     ///
     /// Re-showing also clears the minimized flag: a window that was minimized by
@@ -1002,7 +1081,7 @@ impl App {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        Subscription::batch([
+        let mut subscriptions = vec![
             iced::time::every(TICK).map(|_| Message::Tick),
             window::close_requests().map(Message::CloseRequested),
             window::events().map(|(id, event)| match event {
@@ -1015,8 +1094,36 @@ impl App {
                 window::Event::Resized(size) => Message::Geometry(id, None, Some(size)),
                 _ => Message::Ignored,
             }),
-        ])
+        ];
+
+        // Cursor samples are only needed while a manual move is in flight; the
+        // subscription is dropped again as soon as the button comes up, so the
+        // idle app is not woken for every mouse movement.
+        if self.drag.is_some() {
+            subscriptions.push(iced::event::listen_with(
+                |event, _status, _window| match event {
+                    iced::event::Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                        Some(Message::CursorAt(position))
+                    }
+                    iced::event::Event::Mouse(mouse::Event::ButtonReleased(
+                        mouse::Button::Left,
+                    )) => Some(Message::DragEnded),
+                    _ => None,
+                },
+            ));
+        }
+
+        Subscription::batch(subscriptions)
     }
+}
+
+/// Window position after one cursor sample of a manual move.
+///
+/// `origin` is the window's current outer position, `from`/`to` are two
+/// consecutive cursor samples; only their delta matters, so they may be in any
+/// coordinate space as long as both come from the same one.
+fn shift(origin: Point, from: Point, to: Point) -> Point {
+    origin + (to - from)
 }
 
 /// Maps a panel layer onto the window level iced understands.
@@ -1038,4 +1145,32 @@ fn load_config(plugin: &LoadedPlugin) -> BTreeMap<String, String> {
         values.extend(file.config);
     }
     values
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn incremental_drag_accumulates_cursor_deltas() {
+        let mut origin = Point::new(100.0, 200.0);
+        let mut previous = Point::new(10.0, 10.0);
+
+        for step in [Point::new(12.0, 15.0), Point::new(20.0, 30.0)] {
+            origin = shift(origin, previous, step);
+            previous = step;
+        }
+
+        // (2, 5) then (8, 15) → the window followed the pointer by (10, 20).
+        assert_eq!(origin, Point::new(110.0, 220.0));
+    }
+
+    #[test]
+    fn a_still_pointer_does_not_move_the_window() {
+        let origin = Point::new(-40.0, 12.5);
+        assert_eq!(
+            shift(origin, Point::new(3.0, 4.0), Point::new(3.0, 4.0)),
+            origin
+        );
+    }
 }

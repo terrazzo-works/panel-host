@@ -92,23 +92,15 @@ pub fn view(app: &App, window: window::Id) -> Element<'_, Message> {
 
 /// Header of the management window, including its own window controls: the
 /// window is decoration-less on some setups, so minimize/quit live in-app.
+///
+/// The whole header is the drag handle — a narrow strip between the title and the
+/// counters was too easy to miss, which made the window feel undraggable. The
+/// buttons still win the press: `mouse_area` only acts when its content did not
+/// capture the event.
 fn main_header(app: &App) -> Element<'_, Message> {
-    // Windows draws no title bar for this window, so the empty space between the
-    // title and the counters is the drag handle.
-    let spacer: Element<'_, Message> = match app.main_window {
-        Some(window) => mouse_area(
-            container("")
-                .width(Length::Fill)
-                .height(Length::Fixed(28.0)),
-        )
-        .on_press(Message::DragMain(window))
-        .into(),
-        None => container("").width(Length::Fill).into(),
-    };
-
-    let mut bar = row![
+    let bar = row![
         text("Terrazzo Panel").size(20),
-        spacer,
+        container("").width(Length::Fill),
         text(format!(
             "{} 个插件 · {} 个面板 · 每 {}s 轮换",
             app.scheduler.slots().len(),
@@ -121,6 +113,8 @@ fn main_header(app: &App) -> Element<'_, Message> {
     .spacing(8)
     .align_y(iced::Alignment::Center);
 
+    let mut bar = bar;
+
     if let Some(window) = app.main_window {
         bar = bar.push(
             button(text("—").size(13))
@@ -129,12 +123,19 @@ fn main_header(app: &App) -> Element<'_, Message> {
         );
     }
 
-    bar.push(
+    let bar = bar.push(
         button(text("✕").size(13))
             .on_press(Message::Quit)
             .padding(4),
-    )
-    .into()
+    );
+
+    match app.main_window {
+        Some(window) => mouse_area(bar)
+            .on_press(Message::DragMain(window))
+            .interaction(iced::mouse::Interaction::Grab)
+            .into(),
+        None => bar.into(),
+    }
 }
 
 /// 主界面: the app's home window. 插件 / 面板 / 设置 are separate tabs — a plugin

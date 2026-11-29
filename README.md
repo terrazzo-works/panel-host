@@ -116,7 +116,8 @@ WIT 不支持递归类型，所以嵌套用**扁平 arena + 索引**表达：`ui
 
 #### 窗口 chrome 与关闭请求（踩过的坑）
 
-- **Windows 不用系统标题栏**：主界面 `decorations: !cfg!(windows)`，标题栏由自绘 header 兼任：中间空白区 `mouse_area` + `window::drag` 拖动，右下角 `◢` 走 `window::drag_resize`。Linux/macOS 保留系统标题栏，拖拽与缩放交给窗口管理器。
+- **Windows 不用系统标题栏**：主界面 `decorations: !cfg!(windows)`，标题栏由自绘 header 兼任。
+- **整个 header 都是拖动区，而且 Windows 上自己算位移**：`window::drag` 走的是「把这次按下当成点在标题栏上」的系统移动循环（winit 在 Windows 上 post `WM_NCLBUTTONDOWN/HTCAPTION`），无边框窗口上并不可靠；只有一条窄空白带能拖也让人以为窗口拖不动。现在 header 整体套一层 `mouse_area`（按钮先拿到事件，所以点 ✕ / — 不会误触发拖动），非 Windows 继续用 `window::drag`，Windows 走手动移动：按下时 `window::position` 取窗口位置，之后每个 `CursorMoved` 按增量 `window::move_to`，松开（`ButtonReleased`）结束；鼠标订阅只在拖动期间挂上，空闲时不会为每次移动唤醒应用。右下角 `◢` 仍走 `window::drag_resize`。Linux/macOS 保留系统标题栏，拖拽与缩放交给窗口管理器。
 - **`exit_on_close_request` 必须显式关掉**：它默认是 `true`，此时 iced 收到 `WM_CLOSE` 就**自己把窗口关掉了**，应用再调 `window::minimize` 也来不及 —— 表现就是「窗口和任务栏图标都没了，但进程还在任务管理器里」。主界面、面板窗口、设置弹窗三处都设为 `false`，关闭动作完全由应用决定（最小化 / 退出 / 取下面板）。
 #### 主题是怎么接的（自绘 chrome 的坑）
 
