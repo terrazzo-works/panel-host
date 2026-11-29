@@ -64,6 +64,8 @@ jobs:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: panel-host
 
       - uses: bytecodealliance/actions/wasm-tools/setup@v1
 
@@ -131,6 +133,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          shared-key: panel-host
           key: check-aarch64-apple-darwin
 
       - name: install cargo-solo
@@ -157,6 +160,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          shared-key: panel-host
           key: universal-apple-darwin
 
       - name: cargo build (both slices)
@@ -205,6 +209,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          shared-key: panel-host
           key: ${{ env.TARGET }}
 
       - name: cargo build --release
@@ -259,6 +264,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          shared-key: panel-host
           key: ${{ env.TARGET }}-xwin
 
       - name: install clang + ninja (msvc sysroot links with clang-cl)
@@ -266,8 +272,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang lld ninja-build zip
 
+      # cargo-xwin 是构建工具，不是我们的依赖：按工具版本缓存，别每次重新编译；
+      # xwin 的 MSVC CRT/SDK（几百 MB）同理，缓存后 cross-build 能快 1-2 分钟。
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-xwin
+          key: cargo-xwin-${{ runner.os }}-v1
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/cargo-xwin
+          key: xwin-sdk-${{ runner.os }}-v1
+
       - name: install cargo-xwin
-        run: cargo install --locked cargo-xwin
+        run: command -v cargo-xwin >/dev/null || cargo install --locked cargo-xwin
 
       - name: cargo xwin build --release
         shell: bash
