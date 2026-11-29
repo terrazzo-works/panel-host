@@ -18,7 +18,7 @@ const BACKOFF_CAP: Duration = Duration::from_secs(60);
 pub enum PluginState {
     /// Manifest known, component not yet run in this session.
     Unloaded,
-    /// A `fetch` call is in flight.
+    /// A `render` call is in flight.
     Running,
     /// Last call succeeded; waiting for the next trigger.
     Idle,

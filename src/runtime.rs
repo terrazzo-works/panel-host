@@ -3,7 +3,7 @@
 //! Rules this module enforces (and the reason it exists):
 //!
 //! * **A fresh `Store` per invocation.** No instance, linear memory or fuel
-//!   budget is ever reused across `fetch` calls.
+//!   budget is ever reused across `render` calls.
 //! * **Three independent budgets**: `StoreLimits` (memory), `set_fuel` (CPU) and
 //!   `set_epoch_deadline` (wall clock, driven by a ticker thread that bumps the
 //!   engine epoch).
@@ -452,7 +452,7 @@ mod tests {
 }
 
 /// End-to-end check against the real example component: the host instantiates
-/// the sandboxed plugin and its `fetch` reaches the host functions.
+/// the sandboxed plugin and its `render` reaches the host functions.
 #[cfg(test)]
 mod e2e {
     use super::*;

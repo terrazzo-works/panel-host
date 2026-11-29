@@ -1,6 +1,6 @@
 //! The **only** module allowed to touch Iced widget APIs.
 //!
-//! `DisplayBlock -> widget` mapping lives here so the contract types never leak
+//! `Node -> widget` mapping lives here so the contract types never leak
 //! into the layout code and the layout code never leaks into the runtime.
 
 use iced::widget::{
