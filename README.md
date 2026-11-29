@@ -74,21 +74,26 @@ TERRAZZO_PLUGIN_DIR=./plugins cargo run   # 否则读 $XDG_DATA_HOME/terrazzo/pl
 创建 Release。Release notes 由 GitHub `releases/generate-notes` 自动汇总
 **上一基线到当前 tag 之间的 PR 与 commits**。
 
-构建产物覆盖四个平台（`build` job 的 matrix）：
+CI 产物覆盖两个平台（`build` job 的 matrix）：
 
 | 平台 | target | 包格式 |
 | --- | --- | --- |
 | Linux x86_64 | `x86_64-unknown-linux-gnu` | `.tar.gz` |
 | Windows x86_64 | `x86_64-pc-windows-msvc` | `.zip` |
-| macOS Intel | `x86_64-apple-darwin` | `.tar.gz` |
-| macOS Apple Silicon | `aarch64-apple-darwin` | `.tar.gz` |
 
-每个包旁边都有 `.sha256`。macOS 产物未签名/未公证，首次运行需右键 → 打开，
-或 `xattr -dr com.apple.quarantine <dir>`。
+每个包旁边都有 `.sha256`。
 
-> 两个 macOS target 都在 `macos-13`（Intel）上构建，Apple Silicon 用 rustup 交叉编译：
-> 本仓库拿不到 `macos-14` arm64 runner。macOS job 标记为 `continue-on-error`，
-> runner 分配失败时不会阻塞 Linux / Windows 产物发布。
+**macOS 不在 CI 矩阵里**：本仓库分配不到 macOS runner
+（`configuration 'macos-14-arm64-us-default' is not supported`），而“排队但不启动”的 job
+会把整个 Release 无限期卡住。代码本身支持 macOS，本地构建：
+
+```bash
+rustup target add aarch64-apple-darwin      # Apple Silicon
+cargo build --release --bin panel-host --target aarch64-apple-darwin
+# Intel 机器用 --target x86_64-apple-darwin
+```
+
+产物未签名/未公证，首次运行需右键 → 打开，或 `xattr -dr com.apple.quarantine <dir>`。
 
 > `x11` / `wayland` 由 iced 的 `default` feature 启用，而 winit 把 `x11-dl` / `wayland-sys`
 > 限定在 Linux-only 的 target 依赖表里 —— 所以同一套 feature 在 Windows/macOS 上也不会拉进 Linux 后端。

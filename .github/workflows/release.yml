@@ -112,17 +112,10 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-          # Apple Silicon is cross-compiled from the Intel runner: the
-          # `macos-14` arm64 label is not provisioned for this repository, and
-          # rustup can target aarch64 from x86_64 macOS just fine.
-          - os: macos-13
-            target: x86_64-apple-darwin
-            best_effort: true
-          - os: macos-13
-            target: aarch64-apple-darwin
-            best_effort: true
-    # macOS runner allocation is unreliable here; never block a release on it.
-    continue-on-error: ${{ matrix.best_effort == true }}
+          # macOS is deliberately absent. This repository cannot allocate macOS
+          # runners (`configuration 'macos-14-arm64-us-default' is not
+          # supported`) and a job that stays queued blocks the whole release.
+          # The crate does build on macOS; see the README for the local command.
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
