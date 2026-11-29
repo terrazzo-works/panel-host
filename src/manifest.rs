@@ -212,6 +212,74 @@ pub fn default_plugin_root() -> PathBuf {
     data_dir().join("plugins")
 }
 
+/// Installs a plugin directory into `root`, under its manifest id.
+///
+/// The manifest and the component are validated **before** anything is written,
+/// so a broken source directory never leaves a half-installed plugin behind.
+pub fn install_dir(src: &Path, root: &Path) -> Result<String> {
+    let manifest_path = src.join("plugin.json");
+    let raw = fs::read_to_string(&manifest_path)
+        .with_context(|| format!("reading {}", manifest_path.display()))?;
+    let manifest = PluginManifest::parse(&raw)?;
+
+    let wasm = src.join(&manifest.entry);
+    if !wasm.is_file() {
+        bail!("entry component missing: {}", wasm.display());
+    }
+
+    let id = manifest.id.clone();
+    if !is_safe_id(&id) {
+        bail!("plugin id `{id}` cannot be used as a directory name");
+    }
+
+    let dest = root.join(&id);
+    if dest.exists() {
+        bail!("plugin `{id}` is already installed at {}", dest.display());
+    }
+
+    fs::create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
+    copy_tree(src, &dest)?;
+    Ok(id)
+}
+
+/// Removes an installed plugin directory. Only the id is trusted here, so it is
+/// re-validated before touching the filesystem.
+pub fn uninstall(root: &Path, id: &str) -> Result<()> {
+    if !is_safe_id(id) {
+        bail!("refusing to remove unsafe plugin id `{id}`");
+    }
+
+    let dir = root.join(id);
+    if !dir.is_dir() {
+        bail!("plugin `{id}` is not installed");
+    }
+
+    fs::remove_dir_all(&dir).with_context(|| format!("removing {}", dir.display()))
+}
+
+fn is_safe_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.contains('/')
+        && !id.contains('\\')
+        && !id.contains("..")
+        && !id.starts_with('.')
+}
+
+fn copy_tree(src: &Path, dest: &Path) -> Result<()> {
+    fs::create_dir_all(dest)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let target = dest.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else if file_type.is_file() {
+            fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
 fn data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("XDG_DATA_HOME") {
         return PathBuf::from(dir).join("terrazzo");
@@ -247,6 +315,57 @@ mod tests {
         "credentials": [{ "key": "gotify.token", "label": "Token" }],
         "config": { "properties": { "max_messages": { "type": "integer", "default": 5 } } }
     }"#;
+
+    /// `<tmp>/terrazzo-manifest-<pid>-<tag>`; tests run in one process, so the
+    /// tag keeps them apart.
+    fn scratch(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("terrazzo-manifest-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn installs_then_uninstalls_a_plugin_directory() {
+        let base = scratch("install");
+        let src = base.join("src");
+        let root = base.join("plugins");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("plugin.json"), GOOD).unwrap();
+        fs::write(src.join("plugin.wasm"), b"\0asm").unwrap();
+
+        let id = install_dir(&src, &root).unwrap();
+        assert_eq!(id, "works.terrazzo.gotify-inbox");
+        assert!(root.join(&id).join("plugin.json").is_file());
+        assert!(root.join(&id).join("plugin.wasm").is_file());
+        assert_eq!(discover(&root).unwrap().len(), 1);
+
+        // Installing twice must fail instead of silently overwriting.
+        assert!(install_dir(&src, &root).is_err());
+
+        uninstall(&root, &id).unwrap();
+        assert!(discover(&root).unwrap().is_empty());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn install_validates_before_writing_anything() {
+        let base = scratch("validate");
+        let src = base.join("src");
+        let root = base.join("plugins");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("plugin.json"), GOOD).unwrap();
+        // entry component missing -> nothing may be created
+        assert!(install_dir(&src, &root).is_err());
+        assert!(!root.exists());
+
+        assert!(uninstall(&root, "../etc").is_err());
+        assert!(uninstall(&root, "").is_err());
+
+        let _ = fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn parses_valid_manifest() {

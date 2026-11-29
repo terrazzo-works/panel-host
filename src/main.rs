@@ -20,6 +20,7 @@ mod scheduler;
 mod settings;
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -86,8 +87,16 @@ pub struct App {
     /// Registered panel kinds. Extending the host with a new panel type means
     /// implementing `panels::PanelKind` and registering it here — nothing else.
     pub kinds: panels::Kinds,
+    /// Which tab of the main window is active.
+    pub tab: Tab,
     /// Whether the "new panel" kind picker is open.
     pub adding_panel: bool,
+    /// "添加插件" form: open flag, the path being typed, and the last error.
+    pub adding_plugin: bool,
+    pub plugin_path: String,
+    pub install_error: Option<String>,
+    /// Plugin index awaiting a second click before it is deleted from disk.
+    pub uninstalling: Option<usize>,
     /// Rotation cursor per panel.
     pub cursors: Vec<usize>,
     next_rotation: Instant,
@@ -97,6 +106,22 @@ pub struct App {
     inbox: Arc<Mutex<Vec<JobResult>>>,
     /// Host-level preferences: autostart and silent start.
     pub prefs: prefs::HostPrefs,
+}
+
+/// Tabs of the main window: plugins and panels are managed separately.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Plugins,
+    Panels,
+}
+
+impl Tab {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Plugins => "插件",
+            Self::Panels => "面板",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -117,6 +142,16 @@ pub enum Message {
     SetPanelLayer(usize, PanelLayer),
     RemovePanel(usize),
     TogglePlugin(usize),
+    /// Switch the main window between the plugin and panel tabs.
+    SetTab(Tab),
+    /// "添加插件" form.
+    StartAddPlugin,
+    CancelAddPlugin,
+    PluginPathChanged(String),
+    InstallPlugin,
+    /// First click arms, second click deletes the plugin directory.
+    UninstallPlugin(usize),
+    CancelUninstall,
     OpenSettingsFor(usize),
     CloseSettings,
     FieldChanged(String, String),
@@ -202,7 +237,12 @@ impl App {
             editing: Vec::new(),
             panels: panel_config,
             kinds: panels::Kinds::builtin(),
+            tab: Tab::Panels,
             adding_panel: false,
+            adding_plugin: false,
+            plugin_path: String::new(),
+            install_error: None,
+            uninstalling: None,
             cursors,
             next_rotation,
             configs,
@@ -305,6 +345,31 @@ impl App {
             Message::TogglePanelPlugin(index, plugin_id) => {
                 self.panels.toggle_plugin(index, &plugin_id);
                 self.persist_panels();
+                Task::none()
+            }
+            Message::SetTab(tab) => {
+                self.tab = tab;
+                Task::none()
+            }
+            Message::StartAddPlugin => {
+                self.adding_plugin = true;
+                self.install_error = None;
+                Task::none()
+            }
+            Message::CancelAddPlugin => {
+                self.adding_plugin = false;
+                self.plugin_path.clear();
+                self.install_error = None;
+                Task::none()
+            }
+            Message::PluginPathChanged(value) => {
+                self.plugin_path = value;
+                Task::none()
+            }
+            Message::InstallPlugin => self.install_plugin(),
+            Message::UninstallPlugin(index) => self.uninstall_plugin(index),
+            Message::CancelUninstall => {
+                self.uninstalling = None;
                 Task::none()
             }
             Message::StartAddPanel => {
@@ -677,6 +742,109 @@ impl App {
         self.persist_panels();
         info!(count = windows.len(), "all panels unmounted");
         Task::batch(windows.into_iter().map(close_window::<Message>))
+    }
+
+    /// Installs the plugin directory typed into the "添加插件" form, then rescans.
+    fn install_plugin(&mut self) -> Task<Message> {
+        let path = self.plugin_path.trim().to_owned();
+        if path.is_empty() {
+            self.install_error = Some("先填一个包含 plugin.json 的目录".to_owned());
+            return Task::none();
+        }
+
+        let root = manifest::default_plugin_root();
+        match manifest::install_dir(Path::new(&path), &root) {
+            Ok(id) => {
+                info!(plugin = id, root = %root.display(), "plugin installed");
+                self.adding_plugin = false;
+                self.plugin_path.clear();
+                self.install_error = None;
+                self.rescan_plugins();
+            }
+            Err(err) => {
+                warn!(%err, path, "plugin install failed");
+                self.install_error = Some(format!("{err:#}"));
+            }
+        }
+        Task::none()
+    }
+
+    /// Two-step uninstall: the first message arms, the second deletes.
+    fn uninstall_plugin(&mut self, index: usize) -> Task<Message> {
+        if self.uninstalling != Some(index) {
+            self.uninstalling = Some(index);
+            return Task::none();
+        }
+        self.uninstalling = None;
+
+        let Some(slot) = self.scheduler.get(index) else {
+            return Task::none();
+        };
+        let id = slot.id().to_owned();
+
+        match manifest::uninstall(&manifest::default_plugin_root(), &id) {
+            Ok(()) => {
+                info!(plugin = id, "plugin uninstalled");
+                self.install_error = None;
+                self.rescan_plugins();
+            }
+            Err(err) => {
+                warn!(%err, plugin = id, "plugin uninstall failed");
+                self.install_error = Some(format!("{err:#}"));
+            }
+        }
+        Task::none()
+    }
+
+    /// Re-reads the plugin root, keeping enable state and reloading configs.
+    pub fn rescan_plugins(&mut self) {
+        let root = manifest::default_plugin_root();
+        let plugins = match manifest::discover(&root) {
+            Ok(plugins) => plugins,
+            Err(err) => {
+                warn!(%err, "plugin discovery failed");
+                Vec::new()
+            }
+        };
+
+        let was_enabled: Vec<(String, bool)> = self
+            .scheduler
+            .slots()
+            .iter()
+            .map(|slot| (slot.id().to_owned(), slot.enabled))
+            .collect();
+
+        let now = Instant::now();
+        let mut scheduler = Scheduler::new(plugins, now);
+        for index in 0..scheduler.slots().len() {
+            let disabled = scheduler
+                .get(index)
+                .is_some_and(|slot| was_enabled.iter().any(|(id, on)| id == slot.id() && !*on));
+            if disabled {
+                scheduler.set_enabled(index, false, now);
+            }
+        }
+
+        self.scheduler = scheduler;
+        self.reload_configs();
+        self.persist_toggles();
+
+        // `selected` points into the old slot list.
+        let last = self.scheduler.slots().len().saturating_sub(1);
+        self.selected = self.selected.min(last);
+        self.uninstalling = None;
+        info!(
+            plugins = self.scheduler.slots().len(),
+            "plugin list rescanned"
+        );
+    }
+
+    fn reload_configs(&mut self) {
+        let mut configs = BTreeMap::new();
+        for slot in self.scheduler.slots() {
+            configs.insert(slot.id().to_owned(), load_config(&slot.plugin));
+        }
+        self.configs = configs;
     }
 
     fn persist_panels(&mut self) {

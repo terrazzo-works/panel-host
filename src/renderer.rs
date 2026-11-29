@@ -11,10 +11,11 @@ use iced::{Border, Color, Element, Length, Shadow, Theme};
 
 use crate::panels::{PanelLayer, PanelSpec};
 use crate::runtime::{BadgeStatus, DisplayBlock};
-use crate::{App, Message};
+use crate::{App, Message, Tab};
 
 const HAIRLINE: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.08);
 const MUTED: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.55);
+const DANGER: Color = Color::from_rgb(0.98, 0.42, 0.42);
 
 fn panel_bg(alpha: f32) -> Color {
     Color::from_rgba(0.07, 0.08, 0.11, alpha)
@@ -68,23 +69,89 @@ fn main_header(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-/// 主界面: the app's home window — plugins on top, panels below.
+/// 主界面: the app's home window. Plugins and panels are two tabs — they are
+/// different things (a plugin is code, a panel is where it hangs on the desktop)
+/// and mixing them in one column made both harder to scan.
 fn main_view(app: &App) -> Element<'_, Message> {
-    let content = column![
-        main_header(app),
-        text("插件").size(12).color(MUTED),
-        scrollable(plugin_list(app)).height(Length::Shrink),
-        text("面板 · 挂到桌面上的插件，由主界面打开，主界面退出则一起退出")
-            .size(12)
-            .color(MUTED),
-        scrollable(panel_list(app)).height(Length::Fill),
-        startup_row(app),
+    let body = match app.tab {
+        Tab::Plugins => plugin_tab(app),
+        Tab::Panels => panel_tab(app),
+    };
+
+    let content = column![main_header(app), tab_bar(app), body, startup_row(app)]
+        .spacing(10)
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+    popup_card(content.into())
+}
+
+/// Tab switcher with a live count per tab.
+fn tab_bar(app: &App) -> Element<'_, Message> {
+    let tabs = |tab: Tab| {
+        let label = format!(
+            "{} ({})",
+            tab.label(),
+            match tab {
+                Tab::Plugins => app.scheduler.slots().len(),
+                Tab::Panels => app.panels.panels.len(),
+            }
+        );
+        let active = app.tab == tab;
+
+        button(text(label).size(12))
+            .on_press(Message::SetTab(tab))
+            .padding([5, 16])
+            .style(move |theme: &Theme, status| match active {
+                true => button::primary(theme, status),
+                false => button::text(theme, status),
+            })
+    };
+
+    row![tabs(Tab::Plugins), tabs(Tab::Panels)]
+        .spacing(6)
+        .into()
+}
+
+/// Plugin tab: manage installed plugins (enable/disable, settings, uninstall)
+/// and install a new one from a directory path.
+fn plugin_tab(app: &App) -> Element<'_, Message> {
+    let mut col = column![]
+        .spacing(10)
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+    if app.adding_plugin {
+        col = col.push(add_plugin_form(app));
+    }
+
+    if let Some(error) = &app.install_error {
+        col = col.push(text(error.clone()).size(10).color(DANGER));
+    }
+
+    col = col.push(scrollable(plugin_list(app)).height(Length::Fill));
+    col = col.push(
         row![
-            button(text("添加面板").size(12))
-                .on_press(Message::StartAddPanel)
+            button(text("添加插件").size(12))
+                .on_press(Message::StartAddPlugin)
                 .padding([4, 12]),
             button(text("全部刷新").size(12))
                 .on_press(Message::Refresh)
+                .padding([4, 12]),
+        ]
+        .spacing(8),
+    );
+
+    col.into()
+}
+
+/// Panel tab: the desktop surfaces and their batch actions.
+fn panel_tab(app: &App) -> Element<'_, Message> {
+    column![
+        scrollable(panel_list(app)).height(Length::Fill),
+        row![
+            button(text("添加面板").size(12))
+                .on_press(Message::StartAddPanel)
                 .padding([4, 12]),
             button(text("隐藏面板").size(12))
                 .on_press(Message::SetPanelsHidden(true))
@@ -100,9 +167,42 @@ fn main_view(app: &App) -> Element<'_, Message> {
     ]
     .spacing(10)
     .width(Length::Fill)
-    .height(Length::Fill);
+    .height(Length::Fill)
+    .into()
+}
 
-    popup_card(content.into())
+/// "添加插件" form: a path to a directory that already contains `plugin.json`
+/// and its component. Installing copies it into the plugin root.
+fn add_plugin_form(app: &App) -> Element<'_, Message> {
+    container(
+        column![
+            text("添加插件").size(12),
+            row![
+                text_input("插件目录，例如 /home/me/gotify-inbox", &app.plugin_path)
+                    .on_input(Message::PluginPathChanged)
+                    .on_submit(Message::InstallPlugin)
+                    .padding(6)
+                    .width(Length::Fill),
+                button(text("安装").size(12))
+                    .on_press(Message::InstallPlugin)
+                    .padding([4, 12]),
+                button(text("取消").size(12))
+                    .on_press(Message::CancelAddPlugin)
+                    .padding([4, 12]),
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center),
+            text("目录里要有 plugin.json 和它声明的 .wasm；安装 = 复制到 <数据目录>/terrazzo/plugins/<plugin-id>")
+                .size(10)
+                .color(MUTED),
+        ]
+        .spacing(6)
+        .width(Length::Fill),
+    )
+    .padding(8)
+    .width(Length::Fill)
+    .style(card_style)
+    .into()
 }
 
 /// Autostart and silent (minimized) start.
@@ -172,6 +272,16 @@ fn plugin_list(app: &App) -> Element<'_, Message> {
                     button(text("设置").size(11))
                         .on_press(Message::OpenSettingsFor(index))
                         .padding([3, 8]),
+                    button(
+                        text(if app.uninstalling == Some(index) {
+                            "确认删除"
+                        } else {
+                            "卸载"
+                        })
+                        .size(11),
+                    )
+                    .on_press(Message::UninstallPlugin(index))
+                    .padding([3, 8]),
                 ]
                 .spacing(8)
                 .align_y(iced::Alignment::Center),
