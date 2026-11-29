@@ -1,0 +1,16 @@
+[package]
+name = "panel-host"
+version = "0.1.0"
+edition = "2021"
+description = "Terrazzo Panel host: transparent borderless desktop panel with a Wasm component plugin runtime"
+license = "MIT"
+
+[dependencies]
+iced = { version = "0.14", features = ["tokio", "x11", "wayland", "image", "svg"] }
+wasmtime = { version = "48", features = ["component-model", "async"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

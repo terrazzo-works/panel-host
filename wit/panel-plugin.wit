@@ -1,0 +1,79 @@
+//! Vendored copy of `panel-spec/wit/panel-plugin.wit`.
+//!
+//! `wasmtime::component::bindgen!` needs the contract at build time and the spec
+//! repository is not a crate, so the file is vendored here. `scripts/sync-wit.sh`
+//! refreshes it and `--check` mode fails CI when the copy drifts.
+
+package terrazzo-works:plugin@1.0.0;
+
+/// Shared value types of the `terrazzo-works:plugin@1.0.0` contract.
+interface types {
+    enum badge-status { ok, warn, error }
+
+    /// Payload of a badge block: a status (drives host-side colouring) plus its label.
+    record badge-view {
+        status: badge-status,
+        text: string,
+    }
+
+    variant display-block {
+        text(string),
+        %list(list<string>),
+        badge(badge-view),
+    }
+
+    /// A resolved, **non-secret** configuration entry (manifest `config` + host settings).
+    record config-entry {
+        key: string,
+        value: string,
+    }
+
+    record header {
+        name: string,
+        value: string,
+    }
+
+    record http-status-error {
+        code: u16,
+        body: string,
+    }
+
+    variant http-error {
+        invalid-url(string),
+        not-allowed(string),
+        timeout,
+        network(string),
+        status(http-status-error),
+    }
+}
+
+/// Capabilities the host exposes to plugins. Everything privileged goes through
+/// here: the plugin never owns a credential or a socket.
+interface host {
+    use types.{config-entry, header, http-error};
+
+    /// Full resolved configuration, non-secret values only, defaults already merged.
+    get-config: func() -> list<config-entry>;
+
+    /// Resolves a credential declared in the manifest's `credentials` array.
+    /// The host reads it from the OS keychain; a plugin can never touch the
+    /// keychain directly and must not persist the returned value.
+    get-credential: func(key: string) -> option<string>;
+
+    /// HTTP GET restricted by the host-side allowlist. Returns the response body.
+    http-get: func(url: string, headers: list<header>) -> result<string, http-error>;
+}
+
+interface plugin {
+    use types.{display-block};
+
+    /// Produces the blocks to render. Invoked once per scheduling round on a
+    /// freshly instantiated store; no state survives between calls.
+    fetch: func() -> list<display-block>;
+}
+
+world panel-plugin {
+    import host;
+
+    export plugin;
+}
