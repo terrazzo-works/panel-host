@@ -113,9 +113,7 @@ impl Scheduler {
             if matches!(slot.state, PluginState::Running) {
                 continue;
             }
-            if slot.state == PluginState::Unloaded
-                || slot.next_due.is_some_and(|due| now >= due)
-            {
+            if slot.state == PluginState::Unloaded || slot.next_due.is_some_and(|due| now >= due) {
                 slot.state = PluginState::Running;
                 due.push(index);
             }
@@ -144,7 +142,12 @@ impl Scheduler {
         }
     }
 
-    pub fn complete(&mut self, index: usize, outcome: Result<Vec<DisplayBlock>, PluginFault>, now: Instant) {
+    pub fn complete(
+        &mut self,
+        index: usize,
+        outcome: Result<Vec<DisplayBlock>, PluginFault>,
+        now: Instant,
+    ) {
         let Some(slot) = self.slots.get_mut(index) else {
             return;
         };
@@ -220,7 +223,10 @@ mod tests {
 
         assert_eq!(s.due(now), vec![0]);
         assert_eq!(s.get(0).unwrap().state, PluginState::Running);
-        assert!(s.due(now).is_empty(), "running plugins are not scheduled again");
+        assert!(
+            s.due(now).is_empty(),
+            "running plugins are not scheduled again"
+        );
 
         s.complete(0, Ok(vec![DisplayBlock::Text("hi".into())]), now);
         assert_eq!(s.get(0).unwrap().state, PluginState::Idle);
@@ -251,12 +257,18 @@ mod tests {
         s.due(now);
         s.complete(
             0,
-            Err(PluginFault::new(crate::runtime::FaultKind::Fuel, "out of fuel")),
+            Err(PluginFault::new(
+                crate::runtime::FaultKind::Fuel,
+                "out of fuel",
+            )),
             now,
         );
         s.complete(
             0,
-            Err(PluginFault::new(crate::runtime::FaultKind::Fuel, "out of fuel")),
+            Err(PluginFault::new(
+                crate::runtime::FaultKind::Fuel,
+                "out of fuel",
+            )),
             now,
         );
         assert_eq!(s.get(0).unwrap().failures, 2);

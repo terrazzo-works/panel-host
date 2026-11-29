@@ -126,7 +126,7 @@ impl HttpPolicy {
 
     pub fn is_allowed(&self, url: &str) -> bool {
         match host_of(url) {
-            Some(host) => self.allowed_hosts.iter().any(|allowed| *allowed == host),
+            Some(host) => self.allowed_hosts.contains(&host),
             None => false,
         }
     }
@@ -194,7 +194,9 @@ fn curl_get(url: &str, headers: &[Header]) -> Result<String, HttpError> {
         url,
     ]);
     for header in headers {
-        command.arg("--header").arg(format!("{}: {}", header.name, header.value));
+        command
+            .arg("--header")
+            .arg(format!("{}: {}", header.name, header.value));
     }
 
     let output = command
@@ -317,13 +319,11 @@ impl Runtime {
         let epochs = limits
             .timeout_ms
             .div_ceil(EPOCH_TICK.as_millis() as u64)
-            .max(1) as u64;
+            .max(1);
         store.set_epoch_deadline(epochs);
 
-        let instance =
-            bindings::PanelPlugin::instantiate(&mut store, &component, &self.linker).map_err(
-                |err| PluginFault::new(FaultKind::Instantiate, format!("{err:#}")),
-            )?;
+        let instance = bindings::PanelPlugin::instantiate(&mut store, &component, &self.linker)
+            .map_err(|err| PluginFault::new(FaultKind::Instantiate, format!("{err:#}")))?;
 
         let residual_fuel = store.get_fuel().unwrap_or(0);
 
@@ -356,9 +356,7 @@ fn classify(err: wasmtime::Error, remaining_fuel: u64, _before: u64) -> PluginFa
 
     if let Some(trap) = err.downcast_ref::<Trap>() {
         match trap {
-            Trap::OutOfFuel => {
-                return PluginFault::new(FaultKind::Fuel, "fuel budget exhausted")
-            }
+            Trap::OutOfFuel => return PluginFault::new(FaultKind::Fuel, "fuel budget exhausted"),
             Trap::Interrupt => {
                 return PluginFault::new(FaultKind::Timeout, "epoch deadline reached")
             }
@@ -387,14 +385,12 @@ impl EpochTicker {
     fn spawn(engine: wasmtime::EngineWeak) -> Self {
         let handle = std::thread::Builder::new()
             .name("terrazzo-epoch".into())
-            .spawn(move || {
-                loop {
-                    std::thread::sleep(EPOCH_TICK);
-                    let Some(engine) = engine.upgrade() else {
-                        return;
-                    };
-                    engine.increment_epoch();
-                }
+            .spawn(move || loop {
+                std::thread::sleep(EPOCH_TICK);
+                let Some(engine) = engine.upgrade() else {
+                    return;
+                };
+                engine.increment_epoch();
             })
             .ok();
 
@@ -417,9 +413,18 @@ mod tests {
 
     #[test]
     fn host_parsing_handles_ports_and_userinfo() {
-        assert_eq!(host_of("https://gotify.example.com/message").as_deref(), Some("gotify.example.com"));
-        assert_eq!(host_of("http://127.0.0.1:8080/x?y=1").as_deref(), Some("127.0.0.1"));
-        assert_eq!(host_of("https://user:pw@example.com/a").as_deref(), Some("example.com"));
+        assert_eq!(
+            host_of("https://gotify.example.com/message").as_deref(),
+            Some("gotify.example.com")
+        );
+        assert_eq!(
+            host_of("http://127.0.0.1:8080/x?y=1").as_deref(),
+            Some("127.0.0.1")
+        );
+        assert_eq!(
+            host_of("https://user:pw@example.com/a").as_deref(),
+            Some("example.com")
+        );
         assert!(host_of("file:///etc/passwd").is_none());
     }
 
@@ -443,5 +448,91 @@ mod tests {
             fuel: 42,
         });
         let _ = limits;
+    }
+}
+
+/// End-to-end check against the real example component: the host instantiates
+/// the sandboxed plugin and its `fetch` reaches the host functions.
+#[cfg(test)]
+mod e2e {
+    use super::*;
+    use crate::manifest::{LoadedPlugin, PluginManifest, Trigger};
+    use crate::settings::MemoryStore;
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    fn gotify_example() -> Option<LoadedPlugin> {
+        let wasm = PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../panel-examples/gotify-inbox/plugin.wasm"
+        ));
+        if !wasm.is_file() {
+            eprintln!("skipping: {} not built yet", wasm.display());
+            return None;
+        }
+
+        Some(LoadedPlugin {
+            manifest: PluginManifest {
+                id: "works.terrazzo.gotify-inbox".into(),
+                name: "Gotify Inbox".into(),
+                version: "0.1.0".into(),
+                api_version: "1.0".into(),
+                description: None,
+                entry: "plugin.wasm".into(),
+                trigger: Trigger::Interval { seconds: 60 },
+                limits: Limits {
+                    memory_mib: 32,
+                    timeout_ms: 5_000,
+                    fuel: 200_000_000,
+                },
+                credentials: Vec::new(),
+                config: None,
+            },
+            dir: wasm.parent().unwrap().to_path_buf(),
+            wasm,
+        })
+    }
+
+    #[test]
+    fn gotify_component_runs_sandboxed() {
+        let Some(plugin) = gotify_example() else {
+            return;
+        };
+
+        let runtime = Runtime::new().expect("engine");
+        let credentials = Arc::new(MemoryStore::default());
+
+        // Nothing configured: the plugin must ask for the base URL, and must not
+        // have been able to reach the network.
+        let empty = BTreeMap::new();
+        let blocks = runtime
+            .invoke(&plugin, &empty, credentials.clone())
+            .expect("first invoke");
+        assert!(
+            matches!(blocks.first(), Some(DisplayBlock::Badge(_))),
+            "expected a hint badge, got {blocks:?}"
+        );
+
+        // Configured host but no credential: proves `get-config` round-trips and
+        // that the plugin asks for the keychain entry instead of guessing.
+        let config = BTreeMap::from([(
+            "base_url".to_string(),
+            "https://gotify.example.com".to_string(),
+        )]);
+        let blocks = runtime
+            .invoke(&plugin, &config, credentials)
+            .expect("second invoke");
+
+        match blocks.first() {
+            Some(DisplayBlock::Badge(badge)) => {
+                assert!(
+                    badge.text.contains("token"),
+                    "unexpected text: {}",
+                    badge.text
+                )
+            }
+            other => panic!("expected a badge, got {other:?}"),
+        }
     }
 }

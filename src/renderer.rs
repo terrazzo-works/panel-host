@@ -78,9 +78,12 @@ fn render_block(block: &DisplayBlock) -> Element<'_, Message> {
             let mut list = column![].spacing(4).width(Length::Fill);
             for item in items {
                 list = list.push(
-                    row![text("•").size(13).color(MUTED), text(item.as_str()).size(13)]
-                        .spacing(6)
-                        .width(Length::Fill),
+                    row![
+                        text("•").size(13).color(MUTED),
+                        text(item.as_str()).size(13)
+                    ]
+                    .spacing(6)
+                    .width(Length::Fill),
                 );
             }
             list.into()
@@ -88,18 +91,22 @@ fn render_block(block: &DisplayBlock) -> Element<'_, Message> {
 
         DisplayBlock::Badge(badge) => {
             let status = badge.status;
-            container(text(badge.text.as_str()).size(12).color(status_color(status)))
-                .padding([2, 8])
-                .style(move |_theme: &Theme| container::Style {
-                    background: Some(status_tint(status).into()),
-                    border: Border {
-                        radius: 999.0.into(),
-                        width: 1.0,
-                        color: status_color(status),
-                    },
-                    ..container::Style::default()
-                })
-                .into()
+            container(
+                text(badge.text.as_str())
+                    .size(12)
+                    .color(status_color(status)),
+            )
+            .padding([2, 8])
+            .style(move |_theme: &Theme| container::Style {
+                background: Some(status_tint(status).into()),
+                border: Border {
+                    radius: 999.0.into(),
+                    width: 1.0,
+                    color: status_color(status),
+                },
+                ..container::Style::default()
+            })
+            .into()
         }
     }
 }
@@ -127,7 +134,9 @@ fn header(app: &App) -> Element<'_, Message> {
     row![
         text(title).size(15),
         container("").width(Length::Fill),
-        button(text("↻").size(13)).on_press(Message::Refresh).padding(4),
+        button(text("↻").size(13))
+            .on_press(Message::Refresh)
+            .padding(4),
         button(text("⚙").size(13))
             .on_press(Message::ToggleSettings)
             .padding(4),
@@ -162,10 +171,7 @@ fn footer(app: &App) -> Element<'_, Message> {
         Some(slot) => match (&slot.error, slot.state.label()) {
             (Some(error), _) => format!("{} · {}", slot.state.label(), error),
             (None, state) => {
-                let last = slot
-                    .last_run
-                    .map(|_| " · just now")
-                    .unwrap_or_default();
+                let last = slot.last_run.map(|_| " · just now").unwrap_or_default();
                 format!("{state}{last}")
             }
         },
@@ -213,11 +219,18 @@ fn settings_form(app: &App) -> Element<'_, Message> {
         form = form.push(
             column![
                 text(spec.label.clone()).size(11).color(MUTED),
-                text_input(if spec.required { "required" } else { "optional" }, &value)
-                    .on_input(move |input| Message::FieldChanged(key_owned.clone(), input))
-                    .secure(spec.secret)
-                    .padding(6)
-                    .size(12),
+                text_input(
+                    if spec.required {
+                        "required"
+                    } else {
+                        "optional"
+                    },
+                    &value
+                )
+                .on_input(move |input| Message::FieldChanged(key_owned.clone(), input))
+                .secure(spec.secret)
+                .padding(6)
+                .size(12),
             ]
             .spacing(2),
         );

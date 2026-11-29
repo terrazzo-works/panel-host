@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use iced::window::{self, Level};
-use iced::{Color, Size, Subscription, Task, Theme, exit};
+use iced::{exit, Color, Size, Subscription, Task, Theme};
 use tracing::{info, warn};
 
 use crate::manifest::LoadedPlugin;
@@ -144,10 +144,13 @@ impl App {
         let (id, open) = window::open(settings);
         app.panel = Some(id);
 
-        (app, open.map(|id| {
-            info!(?id, "panel window opened");
-            Message::Tick
-        }))
+        (
+            app,
+            open.map(|id| {
+                info!(?id, "panel window opened");
+                Message::Tick
+            }),
+        )
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {

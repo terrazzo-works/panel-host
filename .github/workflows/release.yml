@@ -1,0 +1,199 @@
+name: release
+
+# A tag IS the release. Pushing vX.Y.0-preview.N / vX.Y.0 / vX.Y.Z validates the
+# tag, runs the checks, builds the host, and creates the GitHub Release with
+# notes aggregated from the baseline tag resolved by scripts/release-info.sh.
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-preview.[0-9]+"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  BIN: panel-host
+
+jobs:
+  validate:
+    name: validate tag
+    runs-on: ubuntu-latest
+    outputs:
+      kind: ${{ steps.info.outputs.kind }}
+      prerelease: ${{ steps.info.outputs.prerelease }}
+      baseline: ${{ steps.info.outputs.baseline }}
+      range: ${{ steps.info.outputs.range }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: fetch main (branch policy check)
+        run: git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+
+      - name: resolve + validate release info
+        id: info
+        run: |
+          chmod +x scripts/release-info.sh
+          scripts/release-info.sh --tag "$GITHUB_REF_NAME" --github-output
+
+      - uses: bytecodealliance/actions/wasm-tools/setup@v1
+
+      - name: WIT copy matches panel-spec
+        run: |
+          git clone --depth 1 https://github.com/terrazzo-works/panel-spec ../panel-spec
+          ./scripts/sync-wit.sh --check
+
+  test:
+    name: checks
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: bytecodealliance/actions/wasm-tools/setup@v1
+
+      - name: fmt
+        run: cargo fmt --all -- --check
+
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: build example plugin (needed by the e2e test)
+        run: |
+          cargo build --release --target wasm32-unknown-unknown \
+            --manifest-path panel-examples/gotify-inbox/Cargo.toml
+          wasm-tools component new \
+            panel-examples/gotify-inbox/target/wasm32-unknown-unknown/release/gotify_inbox.wasm \
+            -o panel-examples/gotify-inbox/plugin.wasm
+
+      - name: check the plugin only imports terrazzo-works
+        run: |
+          imports="$(wasm-tools component wit panel-examples/gotify-inbox/plugin.wasm | grep -E '^\s+import ')"
+          echo "$imports"
+          if echo "$imports" | grep -v 'terrazzo-works:plugin/'; then
+            echo "::error::plugin imports authority outside terrazzo-works:plugin/*"
+            exit 1
+          fi
+
+      - name: tests
+        run: cargo test --locked
+
+  build:
+    name: build release artifacts
+    needs: [validate, test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: cargo build --release
+        run: cargo build --release --locked --bin "$BIN"
+
+      - name: package
+        run: |
+          set -eu
+          TAG="$GITHUB_REF_NAME"
+          OUT="${BIN}-${TAG}-x86_64-unknown-linux-gnu"
+          mkdir -p "dist/$OUT"
+          cp "target/release/$BIN" "dist/$OUT/"
+          cp README.md "LICENSE" "dist/$OUT/" 2>/dev/null || cp README.md "dist/$OUT/"
+          tar -C dist -czf "dist/$OUT.tar.gz" "$OUT"
+          ( cd dist && sha256sum "$OUT.tar.gz" > "$OUT.tar.gz.sha256" )
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: publish release
+    needs: [validate, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+      - name: generate notes (baseline -> tag)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASELINE: ${{ needs.validate.outputs.baseline }}
+          TAG: ${{ github.ref_name }}
+          KIND: ${{ needs.validate.outputs.kind }}
+        run: |
+          set -euo pipefail
+
+          if [ "$BASELINE" = "none" ] || [ -z "$BASELINE" ]; then
+            gh api -X POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+              -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" > notes.json
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+              -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" \
+              -f previous_tag_name="$BASELINE" > notes.json
+          fi
+
+          jq -r .body notes.json > generated.md
+
+          {
+            echo "## $TAG ($KIND)"
+            echo ""
+            if [ "$BASELINE" = "none" ] || [ -z "$BASELINE" ]; then
+              echo "First release: notes cover the whole history."
+            else
+              echo "Aggregates every PR and commit in \`$BASELINE..$TAG\`."
+            fi
+            echo ""
+            cat generated.md
+          } > notes.md
+
+          echo "--- notes preview ---"
+          head -40 notes.md
+
+      - name: create release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          args=( "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.sha256
+                 --title "$GITHUB_REF_NAME"
+                 --notes-file notes.md
+                 --verify-tag )
+          if [ "$PRERELEASE" = "true" ]; then
+            args+=( --prerelease )
+          fi
+          gh release create "${args[@]}"
+
+      - name: summary
+        run: |
+          {
+            echo "### Released \`$GITHUB_REF_NAME\`"
+            echo ""
+            echo "- kind: ${{ needs.validate.outputs.kind }}"
+            echo "- prerelease: ${{ needs.validate.outputs.prerelease }}"
+            echo "- baseline: ${{ needs.validate.outputs.baseline }}"
+            echo "- range: ${{ needs.validate.outputs.range }}"
+          } >> "$GITHUB_STEP_SUMMARY"

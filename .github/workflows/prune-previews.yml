@@ -1,0 +1,56 @@
+name: prune-previews
+
+# Preview releases are scaffolding: once the stable release exists and has been
+# out for the retention window, the previews for that minor are noise.
+#
+#   * runs daily (and on demand)
+#   * manual runs default to dry_run=true: they only print what would be deleted
+#   * only vX.Y.0-preview.N is ever considered
+#   * stable vX.Y.0 and patch vX.Y.Z are never touched
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only print what would be deleted"
+        type: boolean
+        default: true
+      retention_days:
+        description: "Days after the stable release before previews are removed (0 = immediately)"
+        type: number
+        default: 14
+
+permissions:
+  contents: write
+
+concurrency:
+  group: prune-previews
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    name: prune preview releases
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: prune
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+          RETENTION_DAYS: ${{ github.event.inputs.retention_days || '14' }}
+        run: |
+          set -eu
+          chmod +x scripts/prune-previews.sh
+
+          if [ "$DRY_RUN" = "true" ]; then
+            mode="--dry-run"
+          else
+            mode="--apply"
+          fi
+
+          echo "event=$GITHUB_EVENT_NAME dry_run=$DRY_RUN retention=${RETENTION_DAYS}d"
+          ./scripts/prune-previews.sh $mode --retention-days "$RETENTION_DAYS"

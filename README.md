@@ -42,6 +42,50 @@ Terrazzo Panel 的桌面宿主：Rust + **Iced 0.14** 的透明无边框面板�
 TERRAZZO_PLUGIN_DIR=./plugins cargo run   # 否则读 $XDG_DATA_HOME/terrazzo/plugins
 ```
 
+## 发版
+
+**tag 即发版**：推送 tag 后 `.github/workflows/release.yml` 校验 → 测试 → 构建 →
+创建 Release。Release notes 由 GitHub `releases/generate-notes` 自动汇总
+**上一基线到当前 tag 之间的 PR 与 commits**。
+
+| 类型 | tag | 基线 |
+| --- | --- | --- |
+| 预览版 | `vX.Y.0-preview.N` | 最近的任意 tag；打在 `main`；prerelease |
+| 正式版 | `vX.Y.0` | 上一个正式/补丁版（等于汇总整个预览期）；打在 `main` |
+| 补丁版 | `vX.Y.Z`（Z≥1） | 上一个正式/补丁版；打在 `main` 或 `release/X.Y`；要求 `vX.Y.0` 已存在 |
+
+```bash
+./scripts/release-info.sh --tag v0.2.0-preview.3   # 本地预演：kind / baseline / range
+git tag v0.2.0-preview.3 && git push origin v0.2.0-preview.3
+```
+
+### 预览版排序错觉（重要）
+
+GitHub 的 Releases 列表按 **tag 名字典序**排，不按发布时间，所以 `v0.2.0-preview.10`
+会排在 `v0.2.0-preview.9` 甚至 `preview.1` 下面 —— 看着像"没排对"。
+
+**不要**用零填充（`preview.010`）去凑字典序：SemVer 规定数字标识符不得有前导零。
+这种 tag 会被 `scripts/release-info.sh` 直接拒绝（CI 发版失败），也会被
+`src/bin/tag-tool.rs`（`--update` / `upgrade` 的选版逻辑）解析跳过，反而让这个版本
+对升级完全不可见。
+
+列表顺序只是展示问题：**选版一律按语义化版本比较，与列表顺序无关**。
+`tag-tool` 的 `latest_ignores_release_list_order` 测试按 GitHub 真实返回顺序钉住了这一点。
+
+### 预览版清理
+
+`.github/workflows/prune-previews.yml` 每天定时（也可手动）删除「对应正式版已发布」
+且该正式版发布满 14 天的预览版 Release 与 tag：
+
+- 手动触发默认 `dry_run=true`，只打印不删；
+- `--retention-days` 可调，`0` 表示正式版一发就清理；
+- 只处理 `vX.Y.0-preview.N`，绝不碰正式版 `vX.Y.0` / 补丁版 `vX.Y.Z`。
+
+```bash
+./scripts/prune-previews.sh --dry-run --retention-days 14
+./scripts/prune-previews.sh --apply   --retention-days 0
+```
+
 ## 运行
 
 ```bash

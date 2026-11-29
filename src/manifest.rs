@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 pub const SUPPORTED_API_VERSION: &str = "1.0";
@@ -119,9 +119,15 @@ impl PluginManifest {
                 SUPPORTED_API_VERSION
             );
         }
-        if !self.entry.ends_with(".wasm") || self.entry.starts_with('/') || self.entry.contains("..")
+        if !self.entry.ends_with(".wasm")
+            || self.entry.starts_with('/')
+            || self.entry.contains("..")
         {
-            bail!("plugin `{}` has an unsafe entry path `{}`", self.id, self.entry);
+            bail!(
+                "plugin `{}` has an unsafe entry path `{}`",
+                self.id,
+                self.entry
+            );
         }
         if self.limits.memory_mib == 0 || self.limits.timeout_ms == 0 || self.limits.fuel == 0 {
             bail!("plugin `{}` must declare non-zero limits", self.id);
@@ -182,11 +188,7 @@ pub fn discover(root: &Path) -> Result<Vec<LoadedPlugin>> {
 }
 
 impl LoadedPlugin {
-    fn try_load(
-        manifest_path: &Path,
-        dir: &Path,
-        out: &mut Vec<LoadedPlugin>,
-    ) -> Result<()> {
+    fn try_load(manifest_path: &Path, dir: &Path, out: &mut Vec<LoadedPlugin>) -> Result<()> {
         let raw = fs::read_to_string(manifest_path)?;
         let manifest = PluginManifest::parse(&raw)?;
         let wasm = dir.join(&manifest.entry);
