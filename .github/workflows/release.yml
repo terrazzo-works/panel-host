@@ -103,51 +103,12 @@ jobs:
           TERRAZZO_E2E_PLUGIN: ${{ runner.temp }}/e2e/gotify-inbox.wasm
         run: cargo test --locked
 
-  # macOS 的**编译**门禁，仍在 ubuntu-latest 上跑。
-  #
-  # 能做：`cargo solo check --target aarch64-apple-darwin` —— 类型检查 + 依赖的 C/C++
-  #       构建脚本（cargo-solo 提供 apple-darwin 的 libSystem/libc++ 与 clang）。
-  # 不能做：**链接**。iced → winit 要 AppKit/CoreGraphics、wgpu → Metal/QuartzCore/IOSurface，
-  #       这些 framework 的 .tbd 只在 Xcode SDK 里；cargo-solo 自述只带
-  #       CoreFoundation/Foundation/Security/SystemConfiguration/IOKit/OpenDirectory/CoreServices，
-  #       其余 framework 一律 link 失败（官方文档：set SDKROOT to Xcode's SDK）。
-  #
-  # 所以这里只做门禁、不出产物；`continue-on-error` 是因为它依赖外部工具的行为，
-  # 先跑绿一次再决定是否晋升为硬性检查。它同样不在 release 的 needs 里。
-  check-macos:
-    name: check apple-darwin compiles (on linux, no link)
-    needs: [validate, test]
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin
-
-      - name: install clang (cargo-solo drives it for the target)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang lld
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: panel-host
-          key: check-aarch64-apple-darwin
-
-      - name: install cargo-solo
-        run: cargo install --locked cargo-solo
-
-      - name: cargo solo check
-        run: cargo solo check --locked --target aarch64-apple-darwin
-
   # macOS：GitHub 托管的 macos-latest（实测 Darwin 25.6 / arm64 / Xcode 26.6），
   # 原生编出 arm64 + x86_64 两个切片，再 lipo 成 universal。
   #
   # 仍然**不在** release 的 needs 里：macOS 排队久或偶发失败都不该卡住 Linux/Windows 发布。
   build-macos:
-    name: build universal-apple-darwin
+    name: build · macos universal
     needs: [validate, test]
     runs-on: macos-latest
     timeout-minutes: 60
@@ -195,7 +156,7 @@ jobs:
 
   # Linux 原生构建：Release 的唯一硬依赖。
   build-linux:
-    name: build x86_64-unknown-linux-gnu
+    name: build · linux x86_64
     needs: [validate, test]
     runs-on: ubuntu-latest
     env:
@@ -245,7 +206,7 @@ jobs:
   # 主 Release 照常发（Linux 包），Windows 包由 attach-windows 后续补；
   # 失败会以红色 job 的形式直接暴露，而不是让发布卡住或静默缺包。
   build-windows:
-    name: cross-build x86_64-pc-windows-msvc (on linux)
+    name: build · windows x86_64 (cross)
     needs: [validate, test]
     runs-on: ubuntu-latest
     env:
@@ -402,62 +363,38 @@ jobs:
             echo "- range: ${{ needs.validate.outputs.range }}"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # Windows 包在 ubuntu 上交叉编译完成后补进 Release。
-  # 依赖顺序：release 已创建 → 才能 upload；build-windows 失败则这里 skip，
-  # Release 保持"只有 Linux 包"的状态（不阻塞、不静默破坏）。
-  attach-windows:
-    name: attach windows zip
-    needs: [build-windows, release]
-    if: ${{ needs.build-windows.result == 'success' }}
+  # 其余平台的包在 Release 创建后统一补传：任何一个平台失败/跳过，
+  # 都只是少一个包，已经发出去的 Release 不回滚、也不阻塞。
+  attach:
+    name: attach platform packages
+    needs: [release, build-windows, build-macos]
+    if: ${{ always() && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: dist-windows
           path: dist
+          pattern: dist-*
+          merge-multiple: true
+          if-no-files-found: warn
 
       - name: upload to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          ls -l dist
+          ls -l dist || true
+          if [ -z "$(ls -A dist 2>/dev/null || true)" ]; then
+            echo "没有额外的平台产物，跳过"
+            exit 0
+          fi
           gh release upload "$GITHUB_REF_NAME" dist/* \
             --clobber -R "$GITHUB_REPOSITORY"
 
       - name: summary
         run: |
           {
-            echo "### Windows 交叉编译产物已附加"
-            echo ""
-            ls -l dist
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  # macOS 包：macos-latest 构建完成后补进 Release（不阻塞、失败只让本 job 变红）。
-  attach-macos:
-    name: attach macos tarball
-    needs: [release, build-macos]
-    if: ${{ always() && needs.release.result == 'success' && needs.build-macos.result == 'success' }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: dist-macos
-          path: dist
-
-      - name: upload to release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          ls -l dist
-          gh release upload "$GITHUB_REF_NAME" dist/* \
-            --clobber -R "$GITHUB_REPOSITORY"
-
-      - name: summary
-        run: |
-          {
-            echo "### macOS universal 产物已附加"
+            echo "### 平台产物"
             echo ""
             ls -l dist
           } >> "$GITHUB_STEP_SUMMARY"

@@ -142,15 +142,14 @@ CI 产物 —— Linux / Windows 在 `ubuntu-latest` 交叉编译，macOS 在 `m
 
 ```
 validate ──► test ──► build-linux   ──► release（Linux 包 + notes）
-                   ├─► build-windows ──► attach-windows（zip 补传）
-                   ├─► build-macos   ──► attach-macos（universal 补传）
-                   └─► check-macos   （ubuntu 上的快速编译门禁）
+                   ├─► build-windows ─┐
+                   └─► build-macos   ─┴─► attach（zip / universal 补传）
 ```
 
 `build.yml`（手动 / push main）：同一个 checks，再编三个平台，产物只进 workflow artifact。
 
 - `build-linux` 是 release 的唯一硬依赖：其余平台踩坑时 Release 照发，它们的包由
-  `attach-*` 在成功后 `gh release upload --clobber` 补上，**互不阻塞**。
+  `attach` 在成功后 `gh release upload --clobber` 补上，**互不阻塞**。
 - 若 Windows 交叉编译不稳，退路是 `x86_64-pc-windows-gnu` + mingw-w64（同样在 Linux 上编）。
 
 ### 交叉编译工具怎么选
@@ -180,12 +179,14 @@ build-macos · macos-latest
 ```
 
 它**不在 `release` 的 `needs` 里**：macOS 排队久或偶发失败都不会卡住 Linux/Windows 的发布，
-产物由 `attach-macos` 在成功后 `gh release upload --clobber` 补进同一个 Release。
+产物由 `attach` 在成功后 `gh release upload --clobber` 补进同一个 Release
+（Windows 与 macOS 走同一个补传 job，谁先完成都行）。
 
 为什么必须在 macOS 上编，而不能在 Linux 交叉：链接期要 AppKit / Metal / QuartzCore /
 CoreGraphics / CoreVideo / IOSurface，这些 `.tbd` 只在 Xcode 的 SDK 里
 （`cargo-solo` / `cross` / `zigbuild` 都只补 libc/CRT，文档里明说"其他 framework 一律失败"）。
-`check-macos`（`cargo solo check`，在 ubuntu 上跑）保留为快速编译门禁，先于 macOS 真机构建给出信号。
+早先用 `cargo solo check` 做的"ubuntu 上的 macOS 编译门禁"已删掉：既然 `macos-latest`
+排得到，真机构建的信号比它更准，留着只是多一个 job。
 
 产物未签名/未公证，首次运行需右键 → 打开，或 `xattr -dr com.apple.quarantine <dir>`。
 
