@@ -162,17 +162,36 @@ validate ──► test ──► build-linux   ──► release（Linux 包 + 
 
 要点：**这些工具解决的都是"libc / CRT 这类链接期依赖"，没有一个是解决"framework"的。**
 
-### macOS：Linux 上能编译，不能链接
+### macOS 产物：两条开关，开哪条都行
 
-- `check-macos` job 用 `cargo solo check --target aarch64-apple-darwin` 在 ubuntu 上做
-  **类型检查 + C/C++ 依赖的构建脚本**，能及早发现"macOS 上编译不过"的回归。
-- **不能出可执行文件**：iced → winit 要 AppKit / CoreGraphics，wgpu → Metal / QuartzCore / IOSurface，
-  这些 framework 的 `.tbd` 只在 Xcode 的 `MacOSX*.sdk` 里。`cargo-solo` 自己的文档写明它只带
-  CoreFoundation / Foundation / Security / SystemConfiguration / IOKit / OpenDirectory / CoreServices，
-  *"any other framework fail: set `SDKROOT` to Xcode's SDK, or build on a Mac"*。
-  Apple 的许可也不允许把 SDK 放进公开仓库。
+macOS 与 Windows 的差别不在编译器，而在**链接期的 framework**。这是从本仓库真实依赖里抓出来的清单：
 
-所以现状：**CI 出 Linux + Windows 两个包 + macOS 编译门禁；macOS 二进制本地构建**。
+| 依赖 | 需要链接的 framework |
+| --- | --- |
+| `winit` | AppKit（经 `objc2-app-kit`）、CoreGraphics、CoreVideo、ApplicationServices |
+| `wgpu-hal` | Metal、QuartzCore、Foundation、IOSurface |
+| `objc2-metal` / `objc2-quartz-core` | Metal、QuartzCore、CoreGraphics |
+
+这些 framework 的 `.tbd` 只存在于 Xcode 的 `MacOSX*.sdk`。`cargo-solo` 自述只带
+Foundation / CoreFoundation / Security / SystemConfiguration / IOKit / OpenDirectory / CoreServices，
+*"any other framework fail: set `SDKROOT` to Xcode's SDK, or build on a Mac"* —— 也就是
+**AppKit / Metal / QuartzCore / CoreGraphics / CoreVideo 全在它的盲区**，所以 Linux 上只能
+`cargo solo check`（编译门禁），产不出可执行文件。
+
+因此 `release.yml` 里预置了两条 macOS 产包路径，**默认都 skip，开一条就出包**：
+
+| 路径 | 开关 | 需要什么 | 产物 |
+| --- | --- | --- | --- |
+| **A. 自托管 Mac runner**（推荐） | 仓库变量 `MACOS_HOSTED=1` | 任意一台 Mac 注册成 self-hosted runner（`[self-hosted, macOS]`）。**不占 GitHub 的 macOS 配额** | `panel-host-<tag>-universal-apple-darwin.tar.gz`（`lipo` 合并 arm64 + x86_64） |
+| **B. Linux + Apple SDK** | 仓库变量 `MACOS_CROSS=1` + secret `MACOS_SDK_URL` | 一个 `MacOSX*.sdk.tar.xz` 的可下载地址（osxcross 在 `ubuntu-latest` 上跑） | `…-aarch64-apple-darwin.tar.gz` 与 `…-x86_64-apple-darwin.tar.gz` |
+
+两条都在 `attach-macos` 里汇合：任意一条成功 → `gh release upload --clobber` 补进同一个 Release；
+都没开 → 两个 job `skipped`，Release 只发 Linux/Windows，**不会卡住、也不会报错**。
+
+`check-macos`（`cargo solo check --target aarch64-apple-darwin`）始终在 ubuntu 上跑，
+保证"macOS 上编译不过"的回归在 Linux CI 就被拦下，不依赖上面任何一个开关。
+
+两条都没准备时，本地构建：
 
 ```bash
 rustup target add aarch64-apple-darwin      # Apple Silicon
