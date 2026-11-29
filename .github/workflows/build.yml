@@ -1,0 +1,182 @@
+name: build
+
+# 手动 / 分支构建：只出 **workflow artifact**，不创建 Release。
+# 发布永远由 tag 驱动（release.yml）；这里是没有 tag 时验证交叉编译链路的入口，
+# 也是"只想编一下"时的按钮。
+#
+# 与 release.yml 的 checks / build-* 步骤是刻意重复的：复用（workflow_call）会把
+# 已经跑绿的发布链路改一遍，收益不抵风险。改构建步骤时两个文件一起改。
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "只构建一个 target（留空 = Linux + Windows 都编）"
+        type: choice
+        options:
+          - ""
+          - x86_64-unknown-linux-gnu
+          - x86_64-pc-windows-msvc
+        default: ""
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/build.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  BIN: panel-host
+
+jobs:
+  checks:
+    name: fmt + clippy + tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: fmt
+        run: cargo fmt --all -- --check
+
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      # 不设 TERRAZZO_E2E_PLUGIN：沙箱 e2e 用例自行跳过，省掉构建示例插件的几分钟。
+      - name: tests
+        run: cargo test --locked
+
+  build-linux:
+    name: build x86_64-unknown-linux-gnu
+    needs: checks
+    if: ${{ github.event.inputs.target == '' || github.event.inputs.target == 'x86_64-unknown-linux-gnu' }}
+    runs-on: ubuntu-latest
+    env:
+      TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ env.TARGET }}
+
+      - name: cargo build --release
+        run: cargo build --release --locked --bin "$BIN" --target "$TARGET"
+
+      - name: package
+        shell: bash
+        run: |
+          set -eu
+          OUT="${BIN}-${GITHUB_SHA::7}-${TARGET}"
+          STAGE="${RUNNER_TEMP}/pkg/$OUT"
+          mkdir -p "$STAGE" dist
+          cp "target/${TARGET}/release/${BIN}" "$STAGE/"
+          cp README.md LICENSE "$STAGE/"
+          tar -C "${RUNNER_TEMP}/pkg" -czf "dist/$OUT.tar.gz" "$OUT"
+          ( cd dist && shasum -a 256 "$OUT.tar.gz" > "$OUT.tar.gz.sha256" )
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-x86_64-unknown-linux-gnu
+          path: dist/*
+          if-no-files-found: error
+
+  build-windows:
+    name: cross-build x86_64-pc-windows-msvc (on linux)
+    needs: checks
+    if: ${{ github.event.inputs.target == '' || github.event.inputs.target == 'x86_64-pc-windows-msvc' }}
+    runs-on: ubuntu-latest
+    env:
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: llvm-tools
+
+      - name: put rustup's llvm tools on PATH
+        run: echo "$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin" >> "$GITHUB_PATH"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ env.TARGET }}-xwin
+
+      - name: install clang + ninja
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld ninja-build zip
+
+      - name: install cargo-xwin
+        run: cargo install --locked cargo-xwin
+
+      - name: cargo xwin build --release
+        run: cargo xwin build --release --locked --bin "$BIN" --target "$TARGET"
+
+      - name: package
+        shell: bash
+        run: |
+          set -eu
+          OUT="${BIN}-${GITHUB_SHA::7}-${TARGET}"
+          STAGE="${RUNNER_TEMP}/pkg/$OUT"
+          mkdir -p "$STAGE" dist
+          cp "target/${TARGET}/release/${BIN}.exe" "$STAGE/"
+          cp README.md LICENSE "$STAGE/"
+          ( cd "${RUNNER_TEMP}/pkg" && zip -qr "$GITHUB_WORKSPACE/dist/$OUT.zip" "$OUT" )
+          ( cd dist && shasum -a 256 "$OUT.zip" > "$OUT.zip.sha256" )
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-x86_64-pc-windows-msvc
+          path: dist/*
+          if-no-files-found: error
+
+  check-macos:
+    name: check apple-darwin compiles (on linux, no link)
+    needs: checks
+    if: ${{ github.event.inputs.target == '' }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: check-aarch64-apple-darwin
+
+      - name: install clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld
+
+      - name: install cargo-solo
+        run: cargo install --locked cargo-solo
+
+      - name: cargo solo check
+        run: cargo solo check --locked --target aarch64-apple-darwin
