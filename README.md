@@ -48,6 +48,22 @@ TERRAZZO_PLUGIN_DIR=./plugins cargo run   # 否则读 $XDG_DATA_HOME/terrazzo/pl
 创建 Release。Release notes 由 GitHub `releases/generate-notes` 自动汇总
 **上一基线到当前 tag 之间的 PR 与 commits**。
 
+构建产物覆盖四个平台（`build` job 的 matrix）：
+
+| 平台 | target | 包格式 |
+| --- | --- | --- |
+| Linux x86_64 | `x86_64-unknown-linux-gnu` | `.tar.gz` |
+| Windows x86_64 | `x86_64-pc-windows-msvc` | `.zip` |
+| macOS Intel | `x86_64-apple-darwin` | `.tar.gz` |
+| macOS Apple Silicon | `aarch64-apple-darwin` | `.tar.gz` |
+
+每个包旁边都有 `.sha256`。macOS 产物未签名/未公证，首次运行需右键 → 打开，
+或 `xattr -dr com.apple.quarantine <dir>`。
+
+> `x11` / `wayland` 由 iced 的 `default` feature 启用，而 winit 把 `x11-dl` / `wayland-sys`
+> 限定在 Linux-only 的 target 依赖表里 —— 所以同一套 feature 在 Windows/macOS 上也不会拉进 Linux 后端。
+> （之前只有 Linux 产物，纯粹是因为 `build` job 只跑 `ubuntu-latest` 且硬编码了 triple。）
+
 | 类型 | tag | 基线 |
 | --- | --- | --- |
 | 预览版 | `vX.Y.Z-preview.N` | 最近的任意 tag；打在 `main`；prerelease（`vX.Y.0-preview.N` 是最常见形态） |

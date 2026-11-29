@@ -102,32 +102,63 @@ jobs:
         run: cargo test --locked
 
   build:
-    name: build release artifacts
+    name: build ${{ matrix.target }}
     needs: [validate, test]
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: macos-13
+            target: x86_64-apple-darwin
+          - os: macos-14
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
 
       - name: cargo build --release
-        run: cargo build --release --locked --bin "$BIN"
+        shell: bash
+        run: cargo build --release --locked --bin "$BIN" --target "${{ matrix.target }}"
 
-      - name: package
+      - name: package (unix)
+        if: runner.os != 'Windows'
+        shell: bash
         run: |
           set -eu
-          TAG="$GITHUB_REF_NAME"
-          OUT="${BIN}-${TAG}-x86_64-unknown-linux-gnu"
+          OUT="${BIN}-${GITHUB_REF_NAME}-${{ matrix.target }}"
           mkdir -p "dist/$OUT"
-          cp "target/release/$BIN" "dist/$OUT/"
+          cp "target/${{ matrix.target }}/release/${BIN}" "dist/$OUT/"
           cp README.md LICENSE "dist/$OUT/"
           tar -C dist -czf "dist/$OUT.tar.gz" "$OUT"
-          ( cd dist && sha256sum "$OUT.tar.gz" > "$OUT.tar.gz.sha256" )
+          ( cd dist && shasum -a 256 "$OUT.tar.gz" > "$OUT.tar.gz.sha256" )
+
+      - name: package (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $out = "$env:BIN-$env:GITHUB_REF_NAME-${{ matrix.target }}"
+          New-Item -ItemType Directory -Force -Path "dist/$out" | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/$env:BIN.exe" "dist/$out/"
+          Copy-Item README.md, LICENSE "dist/$out/"
+          Compress-Archive -Path "dist/$out" -DestinationPath "dist/$out.zip"
+          $hash = (Get-FileHash "dist/$out.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $out.zip" | Out-File -Encoding ascii "dist/$out.zip.sha256"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: dist
+          name: dist-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
 
@@ -142,8 +173,9 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: dist
           path: dist
+          pattern: dist-*
+          merge-multiple: true
 
       - name: generate notes (baseline -> tag)
         env:

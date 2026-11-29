@@ -6,7 +6,10 @@ description = "Terrazzo Panel host: transparent borderless desktop panel with a 
 license = "MIT"
 
 [dependencies]
-iced = { version = "0.14", features = ["tokio", "x11", "wayland", "image", "svg"] }
+# iced's `default` feature set already enables the Linux X11/Wayland backends,
+# and winit gates `x11-dl` / `wayland-sys` behind Linux-only target tables, so
+# the same feature set also builds on Windows and macOS.
+iced = { version = "0.14", features = ["tokio", "image", "svg"] }
 wasmtime = { version = "48", features = ["component-model", "async"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 serde = { version = "1", features = ["derive"] }
