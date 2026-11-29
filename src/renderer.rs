@@ -9,7 +9,7 @@ use iced::widget::{
 use iced::window::{self, Direction};
 use iced::{Border, Color, Element, Length, Shadow, Theme};
 
-use crate::panels::PanelSpec;
+use crate::panels::{PanelLayer, PanelSpec};
 use crate::runtime::{BadgeStatus, DisplayBlock};
 use crate::{App, Message};
 
@@ -68,18 +68,19 @@ fn main_header(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-/// The management window: plugins on top, panels below.
+/// 主界面: the app's home window — plugins on top, panels below.
 fn main_view(app: &App) -> Element<'_, Message> {
     let content = column![
         main_header(app),
         text("插件").size(12).color(MUTED),
         scrollable(plugin_list(app)).height(Length::Shrink),
-        text("面板 · 每个面板都是可挂载到桌面的独立窗口")
+        text("面板 · 挂到桌面上的插件，由主界面打开，主界面退出则一起退出")
             .size(12)
             .color(MUTED),
         scrollable(panel_list(app)).height(Length::Fill),
+        startup_row(app),
         row![
-            button(text("新增面板").size(12))
+            button(text("添加面板").size(12))
                 .on_press(Message::StartAddPanel)
                 .padding([4, 12]),
             button(text("全部刷新").size(12))
@@ -94,7 +95,7 @@ fn main_view(app: &App) -> Element<'_, Message> {
             button(text("显示面板").size(12))
                 .on_press(Message::SetPanelsHidden(false))
                 .padding([4, 12]),
-            button(text("关闭全部").size(12))
+            button(text("取下全部").size(12))
                 .on_press(Message::CloseAllPanels)
                 .padding([4, 12]),
         ]
@@ -105,6 +106,33 @@ fn main_view(app: &App) -> Element<'_, Message> {
     .height(Length::Fill);
 
     popup_card(content.into())
+}
+
+/// Autostart and silent (minimized) start.
+fn startup_row(app: &App) -> Element<'_, Message> {
+    let mark = |on: bool| if on { "✓ " } else { "" };
+
+    row![
+        text("启动").size(12).color(MUTED),
+        button(text(format!("{}开机启动", mark(app.prefs.autostart))).size(11))
+            .on_press(Message::ToggleAutostart)
+            .padding([3, 10]),
+        button(
+            text(format!(
+                "{}启动时最小化（静默）",
+                mark(app.prefs.start_minimized)
+            ))
+            .size(11)
+        )
+        .on_press(Message::ToggleStartMinimized)
+        .padding([3, 10]),
+        text("静默启动只弹出面板，主界面收到任务栏")
+            .size(10)
+            .color(MUTED),
+    ]
+    .spacing(8)
+    .align_y(iced::Alignment::Center)
+    .into()
 }
 
 /// One row per plugin: enable/disable and open its settings popup.
@@ -160,12 +188,18 @@ fn plugin_list(app: &App) -> Element<'_, Message> {
     list.into()
 }
 
-/// One card per panel: mount/unmount, pick plugins, toggle its carousel.
+/// One card per panel: mount/unmount, pick plugins, stacking order.
 fn panel_list(app: &App) -> Element<'_, Message> {
     let mut list = column![].spacing(8).width(Length::Fill);
 
     if app.adding_panel {
         list = list.push(kind_picker(app));
+    }
+
+    if app.panels.panels.is_empty() && !app.adding_panel {
+        list = list.push(hint(
+            "还没有面板 · 面板就是挂到桌面上的插件，点下面的「添加面板」选一个类型",
+        ));
     }
 
     for (index, panel) in app.panels.panels.iter().enumerate() {
@@ -203,16 +237,9 @@ fn panel_list(app: &App) -> Element<'_, Message> {
                         .size(10)
                         .color(MUTED),
                         container("").width(Length::Fill),
-                        button(
-                            text(if mounted {
-                                "关闭面板"
-                            } else {
-                                "挂载到桌面"
-                            })
-                            .size(11)
-                        )
-                        .on_press(Message::ToggleMount(index))
-                        .padding([3, 8]),
+                        button(text(if mounted { "取下" } else { "挂载" }).size(11))
+                            .on_press(Message::ToggleMount(index))
+                            .padding([3, 8]),
                         button(text("删除").size(11))
                             .on_press(Message::RemovePanel(index))
                             .padding([3, 8]),
@@ -220,6 +247,7 @@ fn panel_list(app: &App) -> Element<'_, Message> {
                     .spacing(6)
                     .align_y(iced::Alignment::Center),
                     kind_chips(app, index, &panel.kind),
+                    layer_chips(index, panel.layer),
                     chips,
                 ]
                 .spacing(8)
@@ -269,6 +297,31 @@ fn kind_picker(app: &App) -> Element<'_, Message> {
         .width(Length::Fill)
         .style(card_style)
         .into()
+}
+
+/// Stacking order of a panel: 最上层 keeps it above other windows, 最下层 sinks
+/// it to the desktop.
+fn layer_chips<'a>(index: usize, current: PanelLayer) -> Element<'a, Message> {
+    let mut chips = row![text("层级").size(10).color(MUTED)]
+        .spacing(4)
+        .width(Length::Fill)
+        .align_y(iced::Alignment::Center);
+
+    for layer in PanelLayer::ALL {
+        let label = if layer == current {
+            format!("✓ {}", layer.label())
+        } else {
+            layer.label().to_owned()
+        };
+
+        chips = chips.push(
+            button(text(label).size(10))
+                .on_press(Message::SetPanelLayer(index, layer))
+                .padding([2, 6]),
+        );
+    }
+
+    chips.into()
 }
 
 /// Type switcher for an existing panel.

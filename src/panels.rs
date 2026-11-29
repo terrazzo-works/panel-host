@@ -43,6 +43,50 @@ pub struct PanelSpec {
     pub y: Option<f32>,
     #[serde(default = "default_opacity")]
     pub opacity: f32,
+    /// Where the panel sits in the stacking order: above or below normal
+    /// windows. A panel is something you *hang* on the desktop, so both
+    /// extremes are useful.
+    #[serde(default)]
+    pub layer: PanelLayer,
+}
+
+/// Vertical stacking of a panel window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PanelLayer {
+    /// Above ordinary windows (default): always visible.
+    #[default]
+    Top,
+    /// Below ordinary windows: a desk widget, revealed when you look at the
+    /// desktop.
+    Bottom,
+}
+
+impl PanelLayer {
+    pub const ALL: [Self; 2] = [Self::Top, Self::Bottom];
+
+    /// Stable, serialized id.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+        }
+    }
+
+    /// Human label for the main window.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Top => "最上层",
+            Self::Bottom => "最下层",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Top => "压在其他窗口之上",
+            Self::Bottom => "沉到其他窗口之下，只显示在桌面上",
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -215,6 +259,7 @@ impl PanelSpec {
             x: None,
             y: None,
             opacity: default_opacity(),
+            layer: PanelLayer::default(),
         }
     }
 
@@ -260,7 +305,9 @@ impl Default for PanelsConfig {
     fn default() -> Self {
         Self {
             rotation_secs: default_rotation_secs(),
-            panels: vec![PanelSpec::new("panel-1", "主面板")],
+            // No default panel: every panel is something the user added and
+            // mounted. On first start the app opens the main window only.
+            panels: Vec::new(),
         }
     }
 }
@@ -270,9 +317,7 @@ impl PanelsConfig {
     pub fn sanitised(mut self) -> Self {
         self.rotation_secs = self.rotation_secs.clamp(3, 3600);
 
-        if self.panels.is_empty() {
-            self.panels.push(PanelSpec::new("panel-1", "主面板"));
-        }
+        // An empty list is a valid state: the user simply has no panels yet.
 
         // Ids must be unique: they are how a panel finds its desktop window.
         let mut used: Vec<String> = Vec::new();
@@ -347,13 +392,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_is_one_mounted_carousel_panel() {
+    fn default_has_no_panels() {
+        // Panels are things the user adds; the app starts with the main window
+        // only, never with a pre-made panel.
         let config = PanelsConfig::default();
-        assert_eq!(config.panels.len(), 1);
-        assert_eq!(config.panels[0].id, "panel-1");
-        assert!(config.panels[0].mounted);
-        assert_eq!(config.panels[0].kind, DEFAULT_KIND);
-        assert!(config.panels[0].plugins.is_empty(), "empty = all enabled");
+        assert!(config.panels.is_empty());
+    }
+
+    #[test]
+    fn layer_defaults_to_top_and_roundtrips() {
+        let panel = PanelSpec::new("panel-1", "x");
+        assert_eq!(panel.layer, PanelLayer::Top);
+
+        let raw = serde_json::to_string(&panel).unwrap();
+        let parsed: PanelSpec = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.layer, PanelLayer::Top);
+
+        let mut bottom = panel;
+        bottom.layer = PanelLayer::Bottom;
+        let raw = serde_json::to_string(&bottom).unwrap();
+        assert!(raw.contains("\"bottom\""), "serialized as a readable id");
+        assert_eq!(
+            serde_json::from_str::<PanelSpec>(&raw).unwrap().layer,
+            PanelLayer::Bottom
+        );
+        assert_eq!(PanelLayer::ALL.len(), 2);
     }
 
     #[test]
@@ -372,6 +435,7 @@ mod tests {
                     x: None,
                     y: None,
                     opacity: 0.0,
+                    layer: PanelLayer::Bottom,
                 },
                 PanelSpec::new("panel-1", "second"),
             ],
@@ -388,22 +452,24 @@ mod tests {
         assert_eq!(config.panels[0].width, 200.0);
         assert_eq!(config.panels[0].height, 4000.0);
         assert_eq!(config.panels[0].opacity, PanelSpec::MIN_OPACITY);
+        assert_eq!(config.panels[0].layer, PanelLayer::Bottom);
     }
 
     #[test]
-    fn sanitise_never_leaves_zero_panels() {
+    fn sanitise_keeps_an_empty_panel_list() {
         let config = PanelsConfig {
             rotation_secs: 30,
             panels: Vec::new(),
         }
         .sanitised();
 
-        assert_eq!(config.panels.len(), 1);
+        assert!(config.panels.is_empty());
     }
 
     #[test]
     fn plugin_selection_toggles_both_ways() {
         let mut config = PanelsConfig::default();
+        config.panels.push(PanelSpec::new("panel-1", "x"));
         config.toggle_plugin(0, "works.terrazzo.gotify-inbox");
         assert_eq!(
             config.panels[0].plugins,
@@ -416,8 +482,10 @@ mod tests {
     #[test]
     fn next_id_avoids_collisions() {
         let mut config = PanelsConfig::default();
+        assert_eq!(config.next_id(), "panel-1");
+        config.panels.push(PanelSpec::new("panel-1", "x"));
         assert_eq!(config.next_id(), "panel-2");
-        config.panels.push(PanelSpec::new("panel-2", "x"));
+        config.panels.push(PanelSpec::new("panel-2", "y"));
         assert_eq!(config.next_id(), "panel-3");
     }
 
@@ -430,6 +498,7 @@ mod tests {
                     x: Some(10.0),
                     y: Some(20.0),
                     opacity: 0.5,
+                    layer: PanelLayer::Bottom,
                     ..PanelSpec::new("panel-1", "left")
                 },
                 PanelSpec::new("panel-2", "right"),
@@ -442,6 +511,9 @@ mod tests {
         assert_eq!(parsed.rotation_secs, 42);
         assert_eq!(parsed.panels.len(), 2);
         assert_eq!(parsed.panels[0].opacity, 0.5);
+        assert_eq!(parsed.panels[0].x, Some(10.0));
+        assert_eq!(parsed.panels[0].layer, PanelLayer::Bottom);
         assert_eq!(parsed.panels[1].id, "panel-2");
+        assert_eq!(parsed.panels[1].layer, PanelLayer::Top);
     }
 }

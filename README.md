@@ -10,8 +10,8 @@ Terrazzo Panel 的桌面宿主：Rust + **Iced 0.14** 的透明无边框面板�
 
 | 能力 | 说明 |
 | --- | --- |
-| 管理主界面 | 插件启用/禁用与配置；面板创建（选类型）、挂载、类型切换、插件分配 |
-| 桌面面板 | 每个面板一个无边框、透明、置顶窗口，可同时挂载多个 |
+| 主界面 | 插件启用/禁用与配置；面板创建（选类型）、挂载、类型切换、层级、插件分配；开机启动与静默启动 |
+| 面板 | 面板 = 挂到桌面上的插件；每个面板一个无边框、透明窗口，可设为最上层或最下层 |
 | 沙箱运行时 | Wasmtime 48 组件模型；每次 `fetch` 新建 Store + 三重预算 |
 | 调度 | `Unloaded → Running → Idle → Faulted` + 指数退避 |
 | 插件配置 | manifest `config` 表单（独立窗口）+ OS keychain 凭据 + HTTP allowlist |
@@ -26,40 +26,70 @@ Terrazzo Panel 的桌面宿主：Rust + **Iced 0.14** 的透明无边框面板�
 | `src/runtime.rs` | Wasmtime 沙箱：每次调用新建 Store、三重预算、host function 实现、trap 分类 |
 | `src/scheduler.rs` | `Unloaded → Running → Idle → Faulted` 状态机与指数退避 |
 | `src/panels.rs` | 面板模型 + **类型注册表**（`PanelKind`：轮播 / 堆叠；新增类型只需实现 trait 并注册） |
+| `src/prefs.rs` | 宿主偏好：开机启动项（freedesktop autostart）、静默启动 |
 | `src/manifest.rs` | `plugin.json` 解析/校验、插件发现 |
 | `src/settings.rs` | 非敏感配置落盘（0600）、凭据走 OS keychain、插件开关持久化 |
 
+## 术语
+
+| 词 | 含义 |
+| --- | --- |
+| **主界面** | 主线程的窗口：插件、面板、启动选项都在这里管理，关掉就退出整个程序 |
+| **面板** | 挂到桌面上的插件（一个面板 = 一个桌面窗口，承载一个或多个插件） |
+| **挂载 / 取下** | 面板窗口的打开 / 关闭（配置保留） |
+
 ## 交互
 
-宿主有两类窗口：
+宿主是**单进程、单事件循环**（`iced::daemon`）：主界面属于主线程，面板是同一进程里由主界面打开的
+附加窗口。**主界面退出 = 进程退出 = 所有面板一起退出**；关掉某个面板只是把它取下（`mounted=false`），
+程序继续跑。
 
-1. **管理主界面**（普通带标题栏窗口，关掉即退出）：上半是插件列表（启用/禁用、打开单个插件设置），
-   下半是面板列表。**创建面板是两步**：先点「新增面板」，再在类型选择器里挑类型；
-   已有面板可以随时切换类型、勾选插件、挂载到桌面或关闭窗口、删除。
-2. **桌面面板**（每个面板一个无边框、透明、置顶窗口）：只显示分配到的插件；标题栏 `↻` 刷新、
-   `✥` 进入编辑模式、`—` 最小化、`✕` 关闭（只卸下这个面板，不退出应用）。编辑模式下出现拖拽条
+1. **主界面**（普通带标题栏窗口，关掉即退出）：上半是插件列表（启用/禁用、打开单个插件设置），
+   下半是面板列表，底部是启动选项与批量操作。**创建面板是两步**：先点「添加面板」，再在类型选择器里
+   挑类型；已有面板可以切换类型、选层级、勾选插件、挂载/取下、删除。
+2. **面板**（每个面板一个无边框、透明窗口）：只显示分配到的插件；标题栏 `↻` 刷新、
+   `✥` 进入编辑模式、`—` 最小化、`✕` 取下（不退出应用）。编辑模式下出现拖拽条
    （`window::drag`）、三个缩放手柄（`window::drag_resize`：`↔` `↕` `◢`）和透明度滑杆。
 
 面板窗口 `decorations: false`，所以系统标题栏上的最小化/关闭不存在，控制按钮全部在应用内；
-管理窗口除了系统标题栏，也有自己的 `—` / `✕`，并提供批量操作：
+主界面除了系统标题栏，也有自己的 `—` / `✕`，并提供批量操作：
 
 | 按钮 | 效果 |
 | --- | --- |
 | 最小化全部 | 对每个已挂载面板调 `window::minimize(id, true)` |
 | 隐藏面板 / 显示面板 | `window::set_mode(id, Mode::Hidden / Windowed)`，不卸下、不丢状态 |
-| 关闭全部 | 关闭所有面板窗口，`mounted=false`，配置保留 |
-| ✕（管理窗口） | `iced::exit()` 退出整个应用 |
+| 取下全部 | 关闭所有面板窗口，`mounted=false`，配置保留 |
+| ✕（主界面） | `iced::exit()` 退出整个应用，所有面板一起关闭 |
+
+### 面板层级
+
+| 层级 | 实现 |
+| --- | --- |
+| 最上层（默认） | `window::Settings.level = Level::AlwaysOnTop` |
+| 最下层 | `Level::AlwaysOnBottom`，沉到普通窗口之下，适合当桌面级挂件 |
+
+切换时若面板已挂载，直接 `window::set_level(id, level)` 即时生效，无需重新挂载。
+
+### 启动选项（主界面底部）
+
+| 选项 | 行为 |
+| --- | --- |
+| 开机启动 | 写入 `~/.config/autostart/terrazzo-panel.desktop`（`Exec=<当前可执行文件绝对路径>`，含空格自动加引号）；再点一次删除该文件。文件是否存在就是开关状态 |
+| 启动时最小化（静默） | 主界面打开后立刻 `window::minimize(main, true)`：只弹出面板，主界面留在任务栏 |
 
 | 数据 | 位置 |
 | --- | --- |
-| 面板列表、每面板的插件分配、轮换、几何、透明度、挂载状态 | `~/.config/terrazzo/panels.json` |
+| 面板列表、每面板的插件分配、轮换、几何、透明度、层级、挂载状态 | `~/.config/terrazzo/panels.json` |
+| 宿主偏好（开机启动 / 静默启动） | `~/.config/terrazzo/host.json` |
+| 开机启动项 | `~/.config/autostart/terrazzo-panel.desktop` |
 | 插件启用/禁用 | `~/.config/terrazzo/plugins.json` |
 | 插件非敏感配置 | `~/.config/terrazzo/plugins/<plugin-id>.json`（0600） |
 | 凭据 | OS keychain |
 
 ### 面板形态
 
-- **一个面板 = 一个独立桌面窗口**，可以同时挂载多个，随意平铺在桌面上。
+- **没有默认面板**：首次启动只开主界面，所有面板都是用户添加的（面板 = 挂上去的插件）。
+- **一个面板 = 一个桌面窗口**，可以同时挂载多个，随意平铺在桌面上。
 - **类型决定呈现方式**（`panels::PanelKind`）：
   - `carousel`（轮播）：按 `rotation_secs` 在自己选中的插件之间轮换；
   - `stack`（堆叠）：把选中的插件纵向依次排列。
@@ -68,6 +98,10 @@ Terrazzo Panel 的桌面宿主：Rust + **Iced 0.14** 的透明无边框面板�
 - 面板不勾选任何插件 = 展示**全部已启用**插件；被禁用的插件不会出现在任何面板里。
 - 透明度是渲染层的 alpha（面板背景 `Color::from_rgba(..., opacity)`），不是窗口属性 ——
   iced 没有 set-opacity，透明窗口靠这一层实现。
+- **尺寸 / 位置 / 透明度 / 层级**都随面板持久化，取下再挂载时按保存值重建窗口
+  （`window::Event::Opened { position, size }` 与 `Moved` / `Resized` 都会回写 `panels.json`）。
+  **Wayland 限制**：客户端拿不到自己的窗口坐标（winit 文档明确 “Moved: Not available in Wayland”），
+  所以在 Wayland 会话里能恢复尺寸、透明度、层级，位置由合成器决定；X11 / Windows / macOS 全部可恢复。
 
 ## 安全模型
 
@@ -165,8 +199,9 @@ RUST_LOG=panel_host=debug cargo run
 ## 设计约束
 
 - **窗口所有权**：`iced::daemon` 默认不开窗口，且所有窗口关闭后进程仍存活。
-  因此 `App::boot` 自己用 `window::open` 开管理窗口，再按 `panels.json` 的 `mounted` 逐个挂载面板；
-  `window::close_requests()` 里**只有关闭管理窗口**才 `iced::exit()`，关面板窗口只是 `mounted=false`。
+  因此 `App::boot` 自己用 `window::open` 开主界面，再按 `panels.json` 的 `mounted` 逐个挂载面板；
+  `window::close_requests()` 里**只有关闭主界面**才 `iced::exit()`，关面板窗口只是 `mounted=false`。
+  面板永远是主界面打开的子窗口，不存在脱离主界面的面板。
 - **透明**：窗口 `transparent: true` + `decorations: false`，同时应用级 `theme::Style`
   的 `background_color` 必须是 `Color::TRANSPARENT`，否则会得到一块不透明底板。
 - **插件隔离**（已实现，见 `src/runtime.rs`）：每次调度新建 `Store`，用 `StoreLimits`、

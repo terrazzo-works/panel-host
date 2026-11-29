@@ -6,6 +6,7 @@
 
 mod manifest;
 mod panels;
+mod prefs;
 mod renderer;
 mod runtime;
 mod scheduler;
@@ -20,7 +21,7 @@ use iced::{exit, Color, Point, Size, Subscription, Task, Theme};
 use tracing::{info, warn};
 
 use crate::manifest::LoadedPlugin;
-use crate::panels::{PanelSpec, PanelsConfig};
+use crate::panels::{PanelLayer, PanelSpec, PanelsConfig};
 use crate::runtime::{DisplayBlock, PluginFault, Runtime};
 use crate::scheduler::Scheduler;
 use crate::settings::{CredentialProvider, CredentialStore};
@@ -65,7 +66,7 @@ pub struct App {
     pub selected: usize,
     /// Editable copy of the selected plugin's config + credential fields.
     pub draft: BTreeMap<String, String>,
-    /// The management window: plugins, panels, mounting. Closing it quits.
+    /// 主界面: the main window (plugins, panels, mounting). Closing it quits.
     pub main_window: Option<window::Id>,
     /// The per-plugin settings popup.
     pub settings: Option<window::Id>,
@@ -73,7 +74,7 @@ pub struct App {
     pub mounted: Vec<(String, window::Id)>,
     /// Desktop panels currently in edit mode (drag / resize / opacity).
     pub editing: Vec<window::Id>,
-    /// Panels; each one is an independent desktop window.
+    /// 面板: the plugins hung on the desktop, each with its own window.
     pub panels: PanelsConfig,
     /// Registered panel kinds. Extending the host with a new panel type means
     /// implementing `panels::PanelKind` and registering it here — nothing else.
@@ -87,6 +88,8 @@ pub struct App {
     runtime: Arc<Runtime>,
     credentials: Arc<dyn CredentialStore>,
     inbox: Arc<Mutex<Vec<JobResult>>>,
+    /// Host-level preferences: autostart and silent start.
+    pub prefs: prefs::HostPrefs,
 }
 
 #[derive(Debug, Clone)]
@@ -103,30 +106,37 @@ pub enum Message {
     CancelAddPanel,
     CreatePanel(String),
     SetPanelKind(usize, String),
+    /// Stacking order of a panel: 最上层 / 最下层.
+    SetPanelLayer(usize, PanelLayer),
     RemovePanel(usize),
     TogglePlugin(usize),
     OpenSettingsFor(usize),
     CloseSettings,
     FieldChanged(String, String),
     SaveSettings,
-    WindowMoved(window::Id, Point),
-    WindowResized(window::Id, Size),
-    /// Minimize a window (panel or management).
+    /// A window reported new geometry: position (unknown on Wayland) and/or
+    /// inner size. Used to persist a panel's placement across unmounts.
+    Geometry(window::Id, Option<Point>, Option<Size>),
+    /// Minimize a window (panel or main window).
     Minimize(window::Id),
     MinimizeAllPanels,
     /// Hide/show every mounted panel without unmounting it.
     SetPanelsHidden(bool),
     CloseAllPanels,
+    /// Toggle the desktop autostart entry.
+    ToggleAutostart,
+    /// Toggle starting with the main window minimized.
+    ToggleStartMinimized,
     Quit,
     CloseRequested(window::Id),
     Ignored,
 }
 
 impl App {
-    /// Creates the state, discovers plugins and opens the panel window.
+    /// Creates the state, discovers plugins and opens the main window.
     ///
-    /// `transparent` + `decorations: false` give the borderless, chrome-less
-    /// panel surface; `Level::AlwaysOnTop` keeps it floating above other windows.
+    /// No panel is opened here unless the saved configuration says it was
+    /// mounted: panels are always things the user added (面板 = 挂上去的插件).
     fn boot() -> (Self, Task<Message>) {
         let runtime = match Runtime::new() {
             Ok(runtime) => Arc::new(runtime),
@@ -193,26 +203,43 @@ impl App {
             runtime,
             credentials: Arc::from(settings::open_credential_store()),
             inbox: Arc::new(Mutex::new(Vec::new())),
+            prefs: prefs::load(),
         };
         app.pump(now);
 
         // The management window is the app's home.
+        // 主界面: the app's home window. Closing it quits the app.
         let manager = window::Settings {
             size: Size::new(960.0, 700.0),
             min_size: Some(Size::new(680.0, 440.0)),
             decorations: true,
             transparent: true,
             resizable: true,
+            minimizable: true,
+            closeable: true,
             level: Level::Normal,
             ..window::Settings::default()
         };
         let (main_id, open_main) = window::open(manager);
         app.main_window = Some(main_id);
-        info!(?main_id, "management window opened");
+        info!(
+            ?main_id,
+            silent = app.prefs.start_minimized,
+            "main window opened"
+        );
 
-        let mut tasks = vec![open_main.map(|_| Message::Tick)];
+        // Silently starting means: the main window exists but stays minimized in
+        // the taskbar, so only the mounted panels are visible.
+        let silent = app.prefs.start_minimized;
+        let mut tasks = vec![open_main.map(move |id| {
+            if silent {
+                Message::Minimize(id)
+            } else {
+                Message::Tick
+            }
+        })];
 
-        // Re-mount the desktop panels that were open last time.
+        // Re-hang the panels that were mounted last time; nothing else opens.
         for index in 0..app.panels.panels.len() {
             if app.panels.panels[index].mounted {
                 tasks.push(app.mount_panel(index));
@@ -300,6 +327,7 @@ impl App {
                 self.persist_panels();
                 Task::none()
             }
+            Message::SetPanelLayer(index, layer) => self.set_panel_layer(index, layer),
             Message::RemovePanel(index) => self.remove_panel(index),
             Message::CloseSettings => self.close_settings(),
             Message::TogglePlugin(index) => {
@@ -319,21 +347,17 @@ impl App {
                 }
                 Task::none()
             }
-            Message::WindowMoved(window, point) => {
+            Message::Geometry(window, position, size) => {
                 if let Some(index) = self.panel_for_window(window) {
                     if let Some(panel) = self.panels.panels.get_mut(index) {
-                        panel.x = Some(point.x);
-                        panel.y = Some(point.y);
-                    }
-                    self.persist_panels();
-                }
-                Task::none()
-            }
-            Message::WindowResized(window, size) => {
-                if let Some(index) = self.panel_for_window(window) {
-                    if let Some(panel) = self.panels.panels.get_mut(index) {
-                        panel.width = size.width;
-                        panel.height = size.height;
+                        if let Some(size) = size {
+                            panel.width = size.width;
+                            panel.height = size.height;
+                        }
+                        if let Some(point) = position {
+                            panel.x = Some(point.x);
+                            panel.y = Some(point.y);
+                        }
                     }
                     self.persist_panels();
                 }
@@ -348,10 +372,20 @@ impl App {
             Message::MinimizeAllPanels => self.minimize_all_panels(),
             Message::SetPanelsHidden(hidden) => self.set_panels_hidden(hidden),
             Message::CloseAllPanels => self.close_all_panels(),
+            Message::ToggleAutostart => self.toggle_autostart(),
+            Message::ToggleStartMinimized => {
+                self.prefs.start_minimized = !self.prefs.start_minimized;
+                self.save_prefs();
+                info!(
+                    start_minimized = self.prefs.start_minimized,
+                    "prefs changed"
+                );
+                Task::none()
+            }
             Message::Quit => exit(),
             Message::CloseRequested(window) => {
                 if Some(window) == self.main_window {
-                    info!("management window closed, shutting down");
+                    info!("main window closed, shutting down");
                     return exit();
                 }
 
@@ -417,7 +451,8 @@ impl App {
             decorations: false,
             transparent: true,
             resizable: true,
-            level: Level::AlwaysOnTop,
+            // 最上层 / 最下层: the panel decides where it sits in the z-order.
+            level: level_of(panel.layer),
             ..window::Settings::default()
         };
 
@@ -453,7 +488,7 @@ impl App {
     }
 
     fn remove_panel(&mut self, index: usize) -> Task<Message> {
-        if self.panels.panels.len() <= 1 || index >= self.panels.panels.len() {
+        if index >= self.panels.panels.len() {
             return Task::none();
         }
 
@@ -572,6 +607,42 @@ impl App {
         }
     }
 
+    /// Changes a panel's stacking order, live if it is mounted.
+    fn set_panel_layer(&mut self, index: usize, layer: PanelLayer) -> Task<Message> {
+        let Some(panel) = self.panels.panels.get_mut(index) else {
+            return Task::none();
+        };
+        panel.layer = layer;
+        let panel_id = panel.id.clone();
+        self.persist_panels();
+
+        match self.panel_window(&panel_id) {
+            Some(window) => window::set_level(window, level_of(layer)),
+            None => Task::none(),
+        }
+    }
+
+    /// Installs or removes the autostart Desktop Entry, keeping the persisted
+    /// preference in step with what is actually on disk.
+    fn toggle_autostart(&mut self) -> Task<Message> {
+        let enabled = !self.prefs.autostart;
+        match prefs::set_autostart(enabled) {
+            Ok(()) => {
+                self.prefs.autostart = enabled;
+                self.save_prefs();
+                info!(enabled, "autostart changed");
+            }
+            Err(err) => warn!(%err, "failed to change autostart"),
+        }
+        Task::none()
+    }
+
+    fn save_prefs(&mut self) {
+        if let Err(err) = prefs::save(&self.prefs) {
+            warn!(%err, "failed to persist host preferences");
+        }
+    }
+
     /// Minimizes every mounted panel window.
     fn minimize_all_panels(&mut self) -> Task<Message> {
         let windows: Vec<window::Id> = self.mounted.iter().map(|(_, window)| *window).collect();
@@ -583,14 +654,23 @@ impl App {
     }
 
     /// Hides or re-shows every mounted panel without changing `mounted`.
+    ///
+    /// Re-showing also clears the minimized flag, because "minimize all" and
+    /// "hide all" are two different mechanisms (`minimize` vs `set_mode`) and a
+    /// window that was minimized would otherwise stay in the taskbar.
     fn set_panels_hidden(&mut self, hidden: bool) -> Task<Message> {
-        let mode = if hidden { Mode::Hidden } else { Mode::Windowed };
         let windows: Vec<window::Id> = self.mounted.iter().map(|(_, window)| *window).collect();
-        Task::batch(
-            windows
-                .into_iter()
-                .map(move |window| window::set_mode(window, mode)),
-        )
+        let mut tasks = Vec::with_capacity(windows.len());
+        for window in windows {
+            tasks.push(window::set_mode(
+                window,
+                if hidden { Mode::Hidden } else { Mode::Windowed },
+            ));
+            if !hidden {
+                tasks.push(window::minimize(window, false));
+            }
+        }
+        Task::batch(tasks)
     }
 
     /// Closes every panel window; the panels themselves stay configured.
@@ -705,11 +785,24 @@ impl App {
             iced::time::every(TICK).map(|_| Message::Tick),
             window::close_requests().map(Message::CloseRequested),
             window::events().map(|(id, event)| match event {
-                window::Event::Moved(point) => Message::WindowMoved(id, point),
-                window::Event::Resized(size) => Message::WindowResized(id, size),
+                // `position` is `None` on Wayland, where clients cannot know
+                // where their window is; size is always reported.
+                window::Event::Opened { position, size } => {
+                    Message::Geometry(id, position, Some(size))
+                }
+                window::Event::Moved(point) => Message::Geometry(id, Some(point), None),
+                window::Event::Resized(size) => Message::Geometry(id, None, Some(size)),
                 _ => Message::Ignored,
             }),
         ])
+    }
+}
+
+/// Maps a panel layer onto the window level iced understands.
+fn level_of(layer: PanelLayer) -> Level {
+    match layer {
+        PanelLayer::Top => Level::AlwaysOnTop,
+        PanelLayer::Bottom => Level::AlwaysOnBottom,
     }
 }
 
