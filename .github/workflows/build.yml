@@ -153,30 +153,48 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  check-macos:
-    name: check apple-darwin compiles (on linux, no link)
+  build-macos:
+    name: build universal-apple-darwin
     needs: checks
     if: ${{ github.event.inputs.target == '' }}
-    runs-on: ubuntu-latest
-    continue-on-error: true
+    runs-on: macos-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: check-aarch64-apple-darwin
+          key: universal-apple-darwin
 
-      - name: install clang
+      - name: cargo build (both slices)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang lld
+          set -euo pipefail
+          cargo build --release --locked --bin "$BIN" --target aarch64-apple-darwin
+          cargo build --release --locked --bin "$BIN" --target x86_64-apple-darwin
 
-      - name: install cargo-solo
-        run: cargo install --locked cargo-solo
+      - name: lipo + package
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="${BIN}-${GITHUB_SHA::7}-universal-apple-darwin"
+          STAGE="${RUNNER_TEMP}/pkg/$OUT"
+          mkdir -p "$STAGE" dist
+          lipo -create -output "$STAGE/$BIN" \
+            "target/aarch64-apple-darwin/release/$BIN" \
+            "target/x86_64-apple-darwin/release/$BIN"
+          chmod +x "$STAGE/$BIN"
+          lipo -info "$STAGE/$BIN"
+          cp README.md LICENSE "$STAGE/"
+          tar -C "${RUNNER_TEMP}/pkg" -czf "dist/$OUT.tar.gz" "$OUT"
+          ( cd dist && shasum -a 256 "$OUT.tar.gz" > "$OUT.tar.gz.sha256" )
+          ls -l dist
 
-      - name: cargo solo check
-        run: cargo solo check --locked --target aarch64-apple-darwin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-universal-apple-darwin
+          path: dist/*
+          if-no-files-found: error

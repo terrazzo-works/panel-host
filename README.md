@@ -15,7 +15,7 @@ Terrazzo Panel 的桌面宿主：Rust + **Iced 0.14** 的透明无边框面板�
 | 沙箱运行时 | Wasmtime 48 组件模型；每次 `fetch` 新建 Store + 三重预算 |
 | 调度 | `Unloaded → Running → Idle → Faulted` + 指数退避 |
 | 插件配置 | manifest `config` 表单（独立窗口）+ OS keychain 凭据 + HTTP allowlist |
-| 发版 | tag 即发版；Linux + Windows 均在 `ubuntu-latest` 交叉编译，macOS 本地构建；notes 自动汇总 |
+| 发版 | tag 即发版；Linux + Windows 在 ubuntu 交叉编译，macOS 在 macos-latest 出 universal；notes 自动汇总 |
 
 ## 模块
 
@@ -126,28 +126,31 @@ TERRAZZO_PLUGIN_DIR=./plugins cargo run   # 否则读 $XDG_DATA_HOME/terrazzo/pl
 创建 Release。Release notes 由 GitHub `releases/generate-notes` 自动汇总
 **上一基线到当前 tag 之间的 PR 与 commits**。
 
-CI 产物 —— **全部在 `ubuntu-latest` 上产出，没有 windows / macos runner**：
+CI 产物 —— Linux / Windows 在 `ubuntu-latest` 交叉编译，macOS 在 `macos-latest` 真机构建：
 
 | 平台 | 怎么出来的 | target | 包 |
 | --- | --- | --- | --- |
-| Linux x86_64 | 原生编译 | `x86_64-unknown-linux-gnu` | `.tar.gz` |
+| Linux x86_64 | 原生编译（ubuntu） | `x86_64-unknown-linux-gnu` | `.tar.gz` |
 | Windows x86_64 | `cargo xwin`（下载 MSVC CRT/SDK，`clang-cl` 链接） | `x86_64-pc-windows-msvc` | `.zip` |
-| macOS | **不在 CI 产出**，见下节；本地 `cargo build` | `aarch64-apple-darwin` / `x86_64-apple-darwin` | 自己打 |
+| macOS universal | `macos-latest` 真机构建 + `lipo` 合并 | `aarch64-apple-darwin` + `x86_64-apple-darwin` | `.tar.gz` |
 
 每个包旁边都有 `.sha256`。
 
 ### 构建拓扑
 
-只有一个 `release.yml`，所有 job 都跑 `ubuntu-latest`：
+`release.yml`（tag 驱动）：
 
 ```
 validate ──► test ──► build-linux   ──► release（Linux 包 + notes）
                    ├─► build-windows ──► attach-windows（zip 补传）
-                   └─► check-macos   （编译门禁，不出产物）
+                   ├─► build-macos   ──► attach-macos（universal 补传）
+                   └─► check-macos   （ubuntu 上的快速编译门禁）
 ```
 
-- `build-linux` 是唯一硬依赖：交叉编译踩坑时 Release 照发（Linux 包先到），
-  Windows 包由 `attach-windows` 在成功后 `gh release upload --clobber` 补上，**互不阻塞**。
+`build.yml`（手动 / push main）：同一个 checks，再编三个平台，产物只进 workflow artifact。
+
+- `build-linux` 是 release 的唯一硬依赖：其余平台踩坑时 Release 照发，它们的包由
+  `attach-*` 在成功后 `gh release upload --clobber` 补上，**互不阻塞**。
 - 若 Windows 交叉编译不稳，退路是 `x86_64-pc-windows-gnu` + mingw-w64（同样在 Linux 上编）。
 
 ### 交叉编译工具怎么选
@@ -158,48 +161,44 @@ validate ──► test ──► build-linux   ──► release（Linux 包 + 
 | `cargo-solo` | 宿主机 clang + `rust-lld` + 按 target 下载 libc/头文件（几 MB，SHA-256 固定），无 Zig 无 Docker | ✅ Linux gnu/musl、Windows **gnu**；macOS **只能编译不能链接**（见下） |
 | `cross` | Docker 镜像，一 target 一镜像 | Windows `-gnu` 可以，`-msvc` 与 Apple target 都不支持；x86_64 之外靠模拟 |
 | `cargo-zigbuild` | zig 当链接驱动，libc 用 zig 的 stub | Windows `-gnu` 可以，Apple target 缺 framework |
-| 每 OS 一个 runner | 原生 | 什么都能出，但 macOS runner 配额紧张 |
+| 每 OS 一个 runner | 原生 | 什么都能出；本仓 macOS 用 `macos-latest`（可排到，见下） |
 
 要点：**这些工具解决的都是"libc / CRT 这类链接期依赖"，没有一个是解决"framework"的。**
 
-### macOS 产物：两条开关，开哪条都行
+### macOS：真机构建，已恢复
 
-macOS 与 Windows 的差别不在编译器，而在**链接期的 framework**。这是从本仓库真实依赖里抓出来的清单：
+先记录一个关键事实：**这个仓库能排到 `macos-latest`**（实测 Darwin 25.6 / `arm64` / Xcode 26.6）。
+早先报的 `configuration 'macos-14-arm64-us-default' is not supported` 是那个具体 label 的问题，
+不是"没有 macOS runner"。所以 macOS 产物现在是真构建出来的：
 
-| 依赖 | 需要链接的 framework |
-| --- | --- |
-| `winit` | AppKit（经 `objc2-app-kit`）、CoreGraphics、CoreVideo、ApplicationServices |
-| `wgpu-hal` | Metal、QuartzCore、Foundation、IOSurface |
-| `objc2-metal` / `objc2-quartz-core` | Metal、QuartzCore、CoreGraphics |
-
-这些 framework 的 `.tbd` 只存在于 Xcode 的 `MacOSX*.sdk`。`cargo-solo` 自述只带
-Foundation / CoreFoundation / Security / SystemConfiguration / IOKit / OpenDirectory / CoreServices，
-*"any other framework fail: set `SDKROOT` to Xcode's SDK, or build on a Mac"* —— 也就是
-**AppKit / Metal / QuartzCore / CoreGraphics / CoreVideo 全在它的盲区**，所以 Linux 上只能
-`cargo solo check`（编译门禁），产不出可执行文件。
-
-因此 `release.yml` 里预置了两条 macOS 产包路径，**默认都 skip，开一条就出包**：
-
-| 路径 | 开关 | 需要什么 | 产物 |
-| --- | --- | --- | --- |
-| **A. 自托管 Mac runner**（推荐） | 仓库变量 `MACOS_HOSTED=1` | 任意一台 Mac 注册成 self-hosted runner（`[self-hosted, macOS]`）。**不占 GitHub 的 macOS 配额** | `panel-host-<tag>-universal-apple-darwin.tar.gz`（`lipo` 合并 arm64 + x86_64） |
-| **B. Linux + Apple SDK** | 仓库变量 `MACOS_CROSS=1` + secret `MACOS_SDK_URL` | 一个 `MacOSX*.sdk.tar.xz` 的可下载地址（osxcross 在 `ubuntu-latest` 上跑） | `…-aarch64-apple-darwin.tar.gz` 与 `…-x86_64-apple-darwin.tar.gz` |
-
-两条都在 `attach-macos` 里汇合：任意一条成功 → `gh release upload --clobber` 补进同一个 Release；
-都没开 → 两个 job `skipped`，Release 只发 Linux/Windows，**不会卡住、也不会报错**。
-
-`check-macos`（`cargo solo check --target aarch64-apple-darwin`）始终在 ubuntu 上跑，
-保证"macOS 上编译不过"的回归在 Linux CI 就被拦下，不依赖上面任何一个开关。
-
-两条都没准备时，本地构建：
-
-```bash
-rustup target add aarch64-apple-darwin      # Apple Silicon
-cargo build --release --bin panel-host --target aarch64-apple-darwin
-# Intel 机器用 --target x86_64-apple-darwin
+```
+build-macos · macos-latest
+  ├─ cargo build --target aarch64-apple-darwin
+  ├─ cargo build --target x86_64-apple-darwin
+  ├─ lipo -create  → universal（arm64 + x86_64）
+  └─ panel-host-<tag>-universal-apple-darwin.tar.gz + .sha256
 ```
 
+它**不在 `release` 的 `needs` 里**：macOS 排队久或偶发失败都不会卡住 Linux/Windows 的发布，
+产物由 `attach-macos` 在成功后 `gh release upload --clobber` 补进同一个 Release。
+
+为什么必须在 macOS 上编，而不能在 Linux 交叉：链接期要 AppKit / Metal / QuartzCore /
+CoreGraphics / CoreVideo / IOSurface，这些 `.tbd` 只在 Xcode 的 SDK 里
+（`cargo-solo` / `cross` / `zigbuild` 都只补 libc/CRT，文档里明说"其他 framework 一律失败"）。
+`check-macos`（`cargo solo check`，在 ubuntu 上跑）保留为快速编译门禁，先于 macOS 真机构建给出信号。
+
 产物未签名/未公证，首次运行需右键 → 打开，或 `xattr -dr com.apple.quarantine <dir>`。
+
+本地构建：
+
+```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+cargo build --release --bin panel-host --target aarch64-apple-darwin
+cargo build --release --bin panel-host --target x86_64-apple-darwin
+lipo -create -output panel-host \
+  target/aarch64-apple-darwin/release/panel-host \
+  target/x86_64-apple-darwin/release/panel-host
+```
 
 本地复现 Windows 交叉编译：
 
