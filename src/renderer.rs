@@ -58,7 +58,7 @@ fn main_view(app: &App) -> Element<'_, Message> {
         scrollable(panel_list(app)).height(Length::Fill),
         row![
             button(text("新增面板").size(12))
-                .on_press(Message::AddPanel)
+                .on_press(Message::StartAddPanel)
                 .padding([4, 12]),
             button(text("全部刷新").size(12))
                 .on_press(Message::Refresh)
@@ -130,6 +130,10 @@ fn plugin_list(app: &App) -> Element<'_, Message> {
 fn panel_list(app: &App) -> Element<'_, Message> {
     let mut list = column![].spacing(8).width(Length::Fill);
 
+    if app.adding_panel {
+        list = list.push(kind_picker(app));
+    }
+
     for (index, panel) in app.panels.panels.iter().enumerate() {
         let mounted = app.panel_window(&panel.id).is_some();
 
@@ -154,6 +158,9 @@ fn panel_list(app: &App) -> Element<'_, Message> {
                 column![
                     row![
                         text(panel.name.clone()).size(13),
+                        text(app.kinds.get(&panel.kind).label())
+                            .size(10)
+                            .color(MUTED),
                         text(if mounted {
                             "· 已挂载"
                         } else {
@@ -162,16 +169,6 @@ fn panel_list(app: &App) -> Element<'_, Message> {
                         .size(10)
                         .color(MUTED),
                         container("").width(Length::Fill),
-                        button(
-                            text(if panel.carousel {
-                                "轮播 ✓"
-                            } else {
-                                "轮播"
-                            })
-                            .size(11)
-                        )
-                        .on_press(Message::TogglePanelCarousel(index))
-                        .padding([3, 8]),
                         button(
                             text(if mounted {
                                 "关闭面板"
@@ -188,6 +185,7 @@ fn panel_list(app: &App) -> Element<'_, Message> {
                     ]
                     .spacing(6)
                     .align_y(iced::Alignment::Center),
+                    kind_chips(app, index, &panel.kind),
                     chips,
                 ]
                 .spacing(8)
@@ -202,6 +200,64 @@ fn panel_list(app: &App) -> Element<'_, Message> {
     list.into()
 }
 
+/// Step 2 of creating a panel: pick its type. The options come from the
+/// registry, so a new `PanelKind` shows up here without touching this file.
+fn kind_picker(app: &App) -> Element<'_, Message> {
+    let mut picker = column![
+        text("新建面板 · 选择类型").size(12),
+        text("类型来自 panels::Kinds 注册表；新增类型不需要改渲染层。")
+            .size(10)
+            .color(MUTED),
+    ]
+    .spacing(6);
+
+    for kind in app.kinds.all() {
+        picker = picker.push(
+            row![
+                button(text(format!("+ {}", kind.label())).size(11))
+                    .on_press(Message::CreatePanel(kind.id().to_owned()))
+                    .padding([3, 10]),
+                text(kind.description()).size(10).color(MUTED),
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center),
+        );
+    }
+
+    picker = picker.push(
+        button(text("取消").size(11))
+            .on_press(Message::CancelAddPanel)
+            .padding([3, 10]),
+    );
+
+    container(picker)
+        .padding(8)
+        .width(Length::Fill)
+        .style(card_style)
+        .into()
+}
+
+/// Type switcher for an existing panel.
+fn kind_chips<'a>(app: &'a App, index: usize, current: &str) -> Element<'a, Message> {
+    let mut chips = row![].spacing(4).width(Length::Fill);
+
+    for kind in app.kinds.all() {
+        let label = if kind.id() == current {
+            format!("✓ {}", kind.label())
+        } else {
+            kind.label().to_owned()
+        };
+
+        chips = chips.push(
+            button(text(label).size(10))
+                .on_press(Message::SetPanelKind(index, kind.id().to_owned()))
+                .padding([2, 6]),
+        );
+    }
+
+    chips.into()
+}
+
 /// A mounted desktop panel: borderless, transparent, always on top.
 fn panel_window(app: &App, index: usize, window: window::Id) -> Element<'_, Message> {
     let Some(panel) = app.panels.panels.get(index) else {
@@ -210,12 +266,8 @@ fn panel_window(app: &App, index: usize, window: window::Id) -> Element<'_, Mess
 
     let editing = app.editing.contains(&window);
     let plugins = app.panel_plugins(panel);
-    let shown: Vec<usize> = if panel.carousel && plugins.len() > 1 {
-        let cursor = app.cursors.get(index).copied().unwrap_or(0);
-        vec![plugins[cursor % plugins.len()]]
-    } else {
-        plugins
-    };
+    let cursor = app.cursors.get(index).copied().unwrap_or(0);
+    let shown = app.kinds.get(&panel.kind).visible(&plugins, cursor);
 
     let mut body = column![].spacing(8).width(Length::Fill);
 
@@ -447,15 +499,18 @@ fn panel_footer(app: &App, index: usize) -> Element<'_, Message> {
     let plugins = app.panel_plugins(panel);
     let cursor = app.cursors.get(index).copied().unwrap_or(0);
 
-    let status = if panel.carousel && plugins.len() > 1 {
+    let kind = app.kinds.get(&panel.kind);
+
+    let status = if kind.rotates() && plugins.len() > 1 {
         format!(
-            "轮播 {}/{} · 每 {}s",
+            "{} · 轮播 {}/{} · 每 {}s",
+            kind.label(),
             cursor % plugins.len() + 1,
             plugins.len(),
             app.panels.rotation_secs
         )
     } else {
-        format!("{} 个插件", plugins.len())
+        format!("{} · {} 个插件", kind.label(), plugins.len())
     };
 
     text(status).size(11).color(MUTED).into()

@@ -75,6 +75,11 @@ pub struct App {
     pub editing: Vec<window::Id>,
     /// Panels; each one is an independent desktop window.
     pub panels: PanelsConfig,
+    /// Registered panel kinds. Extending the host with a new panel type means
+    /// implementing `panels::PanelKind` and registering it here — nothing else.
+    pub kinds: panels::Kinds,
+    /// Whether the "new panel" kind picker is open.
+    pub adding_panel: bool,
     /// Rotation cursor per panel.
     pub cursors: Vec<usize>,
     next_rotation: Instant,
@@ -93,9 +98,11 @@ pub enum Message {
     ResizePanel(window::Id, Direction),
     OpacityChanged(window::Id, f32),
     ToggleMount(usize),
-    TogglePanelCarousel(usize),
     TogglePanelPlugin(usize, String),
-    AddPanel,
+    StartAddPanel,
+    CancelAddPanel,
+    CreatePanel(String),
+    SetPanelKind(usize, String),
     RemovePanel(usize),
     TogglePlugin(usize),
     OpenSettingsFor(usize),
@@ -171,6 +178,8 @@ impl App {
             mounted: Vec::new(),
             editing: Vec::new(),
             panels: panel_config,
+            kinds: panels::Kinds::builtin(),
+            adding_panel: false,
             cursors,
             next_rotation,
             configs,
@@ -253,23 +262,34 @@ impl App {
                     self.mount_panel(index)
                 }
             }
-            Message::TogglePanelCarousel(index) => {
-                if let Some(panel) = self.panels.panels.get_mut(index) {
-                    panel.carousel = !panel.carousel;
-                }
-                self.persist_panels();
-                Task::none()
-            }
             Message::TogglePanelPlugin(index, plugin_id) => {
                 self.panels.toggle_plugin(index, &plugin_id);
                 self.persist_panels();
                 Task::none()
             }
-            Message::AddPanel => {
-                let id = self.panels.next_id();
+            Message::StartAddPanel => {
+                self.adding_panel = true;
+                Task::none()
+            }
+            Message::CancelAddPanel => {
+                self.adding_panel = false;
+                Task::none()
+            }
+            Message::CreatePanel(kind) => {
                 let name = format!("面板 {}", self.panels.panels.len() + 1);
-                self.panels.panels.push(PanelSpec::new(id, name));
+                self.panels.create(&kind, name);
                 self.cursors.push(0);
+                self.adding_panel = false;
+                self.persist_panels();
+
+                // A panel you just created is meant to be seen.
+                let index = self.panels.panels.len() - 1;
+                self.mount_panel(index)
+            }
+            Message::SetPanelKind(index, kind) => {
+                if let Some(panel) = self.panels.panels.get_mut(index) {
+                    panel.kind = kind;
+                }
                 self.persist_panels();
                 Task::none()
             }
@@ -503,7 +523,7 @@ impl App {
             .panels
             .iter()
             .map(|panel| {
-                if panel.carousel {
+                if self.kinds.get(&panel.kind).rotates() {
                     self.panel_plugins(panel).len()
                 } else {
                     0

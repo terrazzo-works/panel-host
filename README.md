@@ -6,13 +6,16 @@ Terrazzo Panel 的桌面宿主：Rust + **Iced 0.14** 的透明无边框面板�
 契约来自 [`panel-spec`](https://github.com/terrazzo-works/panel-spec)（`terrazzo-works:plugin@1.0.0`），
 本仓库不重复定义 `DisplayBlock`。
 
-## 里程碑
+## 能力
 
-| 里程碑 | 内容 | 状态 |
-| --- | --- | --- |
-| 2 | `iced::daemon` 启动透明 / 无边框 / 置顶空窗口 | ✅ |
-| 3 | `renderer`（DisplayBlock → Iced 控件）、`runtime`（Wasmtime 沙箱）、`scheduler`（状态机） | ✅ |
-| 4 | 插件配置：manifest `config` 表单 + OS keychain 凭据 + HTTP allowlist | ✅ |
+| 能力 | 说明 |
+| --- | --- |
+| 管理主界面 | 插件启用/禁用与配置；面板创建（选类型）、挂载、类型切换、插件分配 |
+| 桌面面板 | 每个面板一个无边框、透明、置顶窗口，可同时挂载多个 |
+| 沙箱运行时 | Wasmtime 48 组件模型；每次 `fetch` 新建 Store + 三重预算 |
+| 调度 | `Unloaded → Running → Idle → Faulted` + 指数退避 |
+| 插件配置 | manifest `config` 表单（独立窗口）+ OS keychain 凭据 + HTTP allowlist |
+| 发版 | tag 即发版；Linux / Windows 产物 + notes 自动汇总 |
 
 ## 模块
 
@@ -22,16 +25,17 @@ Terrazzo Panel 的桌面宿主：Rust + **Iced 0.14** 的透明无边框面板�
 | `src/renderer.rs` | **唯一**允许调用 Iced 控件 API 的模块：`DisplayBlock` → 控件、设置表单、外壳 |
 | `src/runtime.rs` | Wasmtime 沙箱：每次调用新建 Store、三重预算、host function 实现、trap 分类 |
 | `src/scheduler.rs` | `Unloaded → Running → Idle → Faulted` 状态机与指数退避 |
-| `src/panels.rs` | 面板布局模型：轮播 / 平铺、每个面板的插件选择与轮换周期 |
+| `src/panels.rs` | 面板模型 + **类型注册表**（`PanelKind`：轮播 / 堆叠；新增类型只需实现 trait 并注册） |
 | `src/manifest.rs` | `plugin.json` 解析/校验、插件发现 |
-| `src/settings.rs` | 非敏感配置落盘（0600）、凭据走 OS keychain、窗口与开关持久化 |
+| `src/settings.rs` | 非敏感配置落盘（0600）、凭据走 OS keychain、插件开关持久化 |
 
 ## 交互
 
 宿主有两类窗口：
 
 1. **管理主界面**（普通带标题栏窗口，关掉即退出）：上半是插件列表（启用/禁用、打开单个插件设置），
-   下半是面板列表（挂载到桌面 / 关闭面板、选择该面板展示哪些插件、面板自身是否轮播、增删面板）。
+   下半是面板列表。**创建面板是两步**：先点「新增面板」，再在类型选择器里挑类型；
+   已有面板可以随时切换类型、勾选插件、挂载到桌面或关闭窗口、删除。
 2. **桌面面板**（每个面板一个无边框、透明、置顶窗口）：只显示分配到的插件；标题栏 `↻` 刷新、
    `✥` 进入编辑模式。编辑模式下出现拖拽条（`window::drag`）、三个缩放手柄
    （`window::drag_resize`：`↔` `↕` `◢`）和透明度滑杆。
@@ -46,7 +50,11 @@ Terrazzo Panel 的桌面宿主：Rust + **Iced 0.14** 的透明无边框面板�
 ### 面板形态
 
 - **一个面板 = 一个独立桌面窗口**，可以同时挂载多个，随意平铺在桌面上。
-- 面板开启轮播时，按 `rotation_secs` 在自己选中的插件之间轮换；关闭则把它们依次堆叠显示。
+- **类型决定呈现方式**（`panels::PanelKind`）：
+  - `carousel`（轮播）：按 `rotation_secs` 在自己选中的插件之间轮换；
+  - `stack`（堆叠）：把选中的插件纵向依次排列。
+- **开闭原则**：新增一种面板类型 = 实现 `PanelKind` + 在 `Kinds::builtin()` 注册一行。
+  渲染层、调度器、持久化都只跟 `dyn PanelKind` 打交道，不需要改动。
 - 面板不勾选任何插件 = 展示**全部已启用**插件；被禁用的插件不会出现在任何面板里。
 - 透明度是渲染层的 alpha（面板背景 `Color::from_rgba(..., opacity)`），不是窗口属性 ——
   iced 没有 set-opacity，透明窗口靠这一层实现。
@@ -147,11 +155,12 @@ RUST_LOG=panel_host=debug cargo run
 ## 设计约束
 
 - **窗口所有权**：`iced::daemon` 默认不开窗口，且所有窗口关闭后进程仍存活。
-  因此 `App::boot` 自己用 `window::open` 开窗，并把 `window::close_requests()` 映射到 `iced::exit()`。
+  因此 `App::boot` 自己用 `window::open` 开管理窗口，再按 `panels.json` 的 `mounted` 逐个挂载面板；
+  `window::close_requests()` 里**只有关闭管理窗口**才 `iced::exit()`，关面板窗口只是 `mounted=false`。
 - **透明**：窗口 `transparent: true` + `decorations: false`，同时应用级 `theme::Style`
   的 `background_color` 必须是 `Color::TRANSPARENT`，否则会得到一块不透明底板。
-- **插件隔离**（下一里程碑）：每次调度新建 `Store`，用 `StoreLimits`、`set_fuel`、
-  `set_epoch_deadline` 三重限制约束单次 `fetch`，绝不跨调用复用实例。
+- **插件隔离**（已实现，见 `src/runtime.rs`）：每次调度新建 `Store`，用 `StoreLimits`、
+  `set_fuel`、`set_epoch_deadline` 三重限制约束单次 `fetch`，绝不跨调用复用实例。
 
 ## 工具链
 

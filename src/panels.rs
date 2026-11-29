@@ -13,18 +13,23 @@ use serde::{Deserialize, Serialize};
 
 use crate::manifest;
 
+/// Serialized id of the kind used when nothing else is specified.
+pub const DEFAULT_KIND: &str = "carousel";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PanelSpec {
     /// Stable id: maps this panel to its desktop window.
     #[serde(default)]
     pub id: String,
     pub name: String,
+    /// Which [`PanelKind`] renders this panel. Unknown ids fall back to the
+    /// default kind at read time, so a temporarily missing kind never destroys
+    /// the panel.
+    #[serde(default = "default_kind")]
+    pub kind: String,
     /// Plugin ids shown by this panel. Empty = every enabled plugin.
     #[serde(default)]
     pub plugins: Vec<String>,
-    /// Rotate through `plugins` instead of showing them together.
-    #[serde(default)]
-    pub carousel: bool,
     /// Whether the desktop window should be open.
     #[serde(default = "default_true")]
     pub mounted: bool,
@@ -56,6 +61,144 @@ fn default_opacity() -> f32 {
     0.88
 }
 
+fn default_kind() -> String {
+    DEFAULT_KIND.to_owned()
+}
+
+/// A panel **type**.
+///
+/// Adding a panel type means: implement this trait, add it to
+/// [`Kinds::builtin`]. Nothing in the host, renderer or scheduler has to change —
+/// they only ever talk to `dyn PanelKind`.
+pub trait PanelKind: Send + Sync {
+    /// Stable, serialized id (`carousel`).
+    fn id(&self) -> &'static str;
+    /// Human label for the management window.
+    fn label(&self) -> &'static str;
+    /// One line explaining what the type does.
+    fn description(&self) -> &'static str;
+    /// Whether the host should advance this panel's rotation cursor.
+    fn rotates(&self) -> bool {
+        false
+    }
+    /// Which of the panel's plugins are drawn right now.
+    fn visible(&self, plugins: &[usize], cursor: usize) -> Vec<usize> {
+        let _ = cursor;
+        plugins.to_vec()
+    }
+}
+
+/// One plugin at a time, advancing every `rotation_secs`.
+pub struct Carousel;
+
+impl PanelKind for Carousel {
+    fn id(&self) -> &'static str {
+        "carousel"
+    }
+
+    fn label(&self) -> &'static str {
+        "轮播"
+    }
+
+    fn description(&self) -> &'static str {
+        "按周期在选中的插件之间轮换"
+    }
+
+    fn rotates(&self) -> bool {
+        true
+    }
+
+    fn visible(&self, plugins: &[usize], cursor: usize) -> Vec<usize> {
+        match plugins.len() {
+            0 => Vec::new(),
+            1 => vec![plugins[0]],
+            len => vec![plugins[cursor % len]],
+        }
+    }
+}
+
+/// Every selected plugin, stacked vertically.
+pub struct Stack;
+
+impl PanelKind for Stack {
+    fn id(&self) -> &'static str {
+        "stack"
+    }
+
+    fn label(&self) -> &'static str {
+        "堆叠"
+    }
+
+    fn description(&self) -> &'static str {
+        "把选中的插件纵向排列，不轮换"
+    }
+}
+
+/// Registry of the available panel kinds.
+///
+/// This is the only place a new kind has to be registered.
+pub struct Kinds {
+    kinds: Vec<Box<dyn PanelKind>>,
+}
+
+impl Default for Kinds {
+    fn default() -> Self {
+        Self::builtin()
+    }
+}
+
+impl Kinds {
+    pub fn builtin() -> Self {
+        Self {
+            kinds: vec![Box::new(Carousel), Box::new(Stack)],
+        }
+    }
+
+    pub fn all(&self) -> impl Iterator<Item = &dyn PanelKind> {
+        self.kinds.iter().map(|kind| kind.as_ref())
+    }
+
+    /// Resolves `id`, falling back to the first registered kind.
+    pub fn get(&self, id: &str) -> &dyn PanelKind {
+        self.kinds
+            .iter()
+            .find(|kind| kind.id() == id)
+            .map(|kind| kind.as_ref())
+            .unwrap_or_else(|| self.kinds[0].as_ref())
+    }
+}
+
+#[cfg(test)]
+mod kind_tests {
+    use super::*;
+
+    #[test]
+    fn carousel_shows_one_plugin_at_a_time() {
+        let kind = Carousel;
+        let plugins = [3, 7, 9];
+        assert_eq!(kind.visible(&plugins, 0), vec![3]);
+        assert_eq!(kind.visible(&plugins, 4), vec![7]);
+        assert!(kind.rotates());
+    }
+
+    #[test]
+    fn stack_shows_everything_and_never_rotates() {
+        let kind = Stack;
+        let plugins = [3, 7, 9];
+        assert_eq!(kind.visible(&plugins, 2), vec![3, 7, 9]);
+        assert!(!kind.rotates());
+    }
+
+    #[test]
+    fn unknown_kind_falls_back_to_the_default() {
+        let kinds = Kinds::builtin();
+        assert_eq!(kinds.get("carousel").id(), DEFAULT_KIND);
+        assert_eq!(kinds.get("does-not-exist").id(), DEFAULT_KIND);
+        assert_eq!(kinds.get("stack").id(), "stack");
+        assert_eq!(kinds.all().count(), 2);
+    }
+}
+
 impl PanelSpec {
     /// Below this the panel becomes unreadable; the slider stops here too.
     pub const MIN_OPACITY: f32 = 0.25;
@@ -64,8 +207,8 @@ impl PanelSpec {
         Self {
             id: id.into(),
             name: name.into(),
+            kind: default_kind(),
             plugins: Vec::new(),
-            carousel: true,
             mounted: true,
             width: default_width(),
             height: default_height(),
@@ -78,6 +221,9 @@ impl PanelSpec {
     fn sanitised(mut self) -> Self {
         if self.name.trim().is_empty() {
             self.name = "面板".to_owned();
+        }
+        if self.kind.trim().is_empty() {
+            self.kind = default_kind();
         }
         self.width = self.width.clamp(200.0, 4000.0);
         self.height = self.height.clamp(140.0, 4000.0);
@@ -163,6 +309,15 @@ impl PanelsConfig {
             panel.plugins.push(plugin_id.to_owned());
         }
     }
+
+    /// Creates a panel of `kind_id` and returns its id.
+    pub fn create(&mut self, kind_id: &str, name: impl Into<String>) -> String {
+        let id = self.next_id();
+        let mut panel = PanelSpec::new(id.clone(), name);
+        panel.kind = kind_id.to_owned();
+        self.panels.push(panel);
+        id
+    }
 }
 
 pub fn path() -> PathBuf {
@@ -197,7 +352,7 @@ mod tests {
         assert_eq!(config.panels.len(), 1);
         assert_eq!(config.panels[0].id, "panel-1");
         assert!(config.panels[0].mounted);
-        assert!(config.panels[0].carousel);
+        assert_eq!(config.panels[0].kind, DEFAULT_KIND);
         assert!(config.panels[0].plugins.is_empty(), "empty = all enabled");
     }
 
@@ -209,8 +364,8 @@ mod tests {
                 PanelSpec {
                     id: String::new(),
                     name: "  ".into(),
+                    kind: String::new(),
                     plugins: vec!["a".into(), "a".into(), "b".into()],
-                    carousel: false,
                     mounted: true,
                     width: 1.0,
                     height: 99_999.0,
