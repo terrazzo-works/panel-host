@@ -34,22 +34,44 @@ pub fn view(app: &App, window: window::Id) -> Element<'_, Message> {
     }
 }
 
+/// Header of the management window, including its own window controls: the
+/// window is decoration-less on some setups, so minimize/quit live in-app.
+fn main_header(app: &App) -> Element<'_, Message> {
+    let mut bar = row![
+        text("Terrazzo Panel").size(20),
+        container("").width(Length::Fill),
+        text(format!(
+            "{} 个插件 · {} 个面板 · 每 {}s 轮换",
+            app.scheduler.slots().len(),
+            app.panels.panels.len(),
+            app.panels.rotation_secs
+        ))
+        .size(11)
+        .color(MUTED),
+    ]
+    .spacing(8)
+    .align_y(iced::Alignment::Center);
+
+    if let Some(window) = app.main_window {
+        bar = bar.push(
+            button(text("—").size(13))
+                .on_press(Message::Minimize(window))
+                .padding(4),
+        );
+    }
+
+    bar.push(
+        button(text("✕").size(13))
+            .on_press(Message::Quit)
+            .padding(4),
+    )
+    .into()
+}
+
 /// The management window: plugins on top, panels below.
 fn main_view(app: &App) -> Element<'_, Message> {
     let content = column![
-        row![
-            text("Terrazzo Panel").size(20),
-            container("").width(Length::Fill),
-            text(format!(
-                "{} 个插件 · {} 个面板 · 每 {}s 轮换",
-                app.scheduler.slots().len(),
-                app.panels.panels.len(),
-                app.panels.rotation_secs
-            ))
-            .size(11)
-            .color(MUTED),
-        ]
-        .align_y(iced::Alignment::Center),
+        main_header(app),
         text("插件").size(12).color(MUTED),
         scrollable(plugin_list(app)).height(Length::Shrink),
         text("面板 · 每个面板都是可挂载到桌面的独立窗口")
@@ -62,6 +84,18 @@ fn main_view(app: &App) -> Element<'_, Message> {
                 .padding([4, 12]),
             button(text("全部刷新").size(12))
                 .on_press(Message::Refresh)
+                .padding([4, 12]),
+            button(text("最小化全部").size(12))
+                .on_press(Message::MinimizeAllPanels)
+                .padding([4, 12]),
+            button(text("隐藏面板").size(12))
+                .on_press(Message::SetPanelsHidden(true))
+                .padding([4, 12]),
+            button(text("显示面板").size(12))
+                .on_press(Message::SetPanelsHidden(false))
+                .padding([4, 12]),
+            button(text("关闭全部").size(12))
+                .on_press(Message::CloseAllPanels)
                 .padding([4, 12]),
         ]
         .spacing(8),
@@ -445,6 +479,12 @@ fn panel_header(
             .padding(4),
         button(text(if editing { "✓" } else { "✥" }).size(13))
             .on_press(Message::ToggleEdit(window))
+            .padding(4),
+        button(text("—").size(13))
+            .on_press(Message::Minimize(window))
+            .padding(4),
+        button(text("✕").size(13))
+            .on_press(Message::CloseRequested(window))
             .padding(4),
     ]
     .spacing(6)

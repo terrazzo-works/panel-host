@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use iced::window::{self, Direction, Level, Position};
+use iced::window::{self, Direction, Level, Mode, Position};
 use iced::{exit, Color, Point, Size, Subscription, Task, Theme};
 use tracing::{info, warn};
 
@@ -111,6 +111,13 @@ pub enum Message {
     SaveSettings,
     WindowMoved(window::Id, Point),
     WindowResized(window::Id, Size),
+    /// Minimize a window (panel or management).
+    Minimize(window::Id),
+    MinimizeAllPanels,
+    /// Hide/show every mounted panel without unmounting it.
+    SetPanelsHidden(bool),
+    CloseAllPanels,
+    Quit,
     CloseRequested(window::Id),
     Ignored,
 }
@@ -337,6 +344,11 @@ impl App {
                 Task::none()
             }
             Message::SaveSettings => self.save_settings(),
+            Message::Minimize(window) => window::minimize(window, true),
+            Message::MinimizeAllPanels => self.minimize_all_panels(),
+            Message::SetPanelsHidden(hidden) => self.set_panels_hidden(hidden),
+            Message::CloseAllPanels => self.close_all_panels(),
+            Message::Quit => exit(),
             Message::CloseRequested(window) => {
                 if Some(window) == self.main_window {
                     info!("management window closed, shutting down");
@@ -558,6 +570,39 @@ impl App {
                 .filter_map(|id| slots.iter().position(|slot| slot.id() == id))
                 .collect()
         }
+    }
+
+    /// Minimizes every mounted panel window.
+    fn minimize_all_panels(&mut self) -> Task<Message> {
+        let windows: Vec<window::Id> = self.mounted.iter().map(|(_, window)| *window).collect();
+        Task::batch(
+            windows
+                .into_iter()
+                .map(|window| window::minimize(window, true)),
+        )
+    }
+
+    /// Hides or re-shows every mounted panel without changing `mounted`.
+    fn set_panels_hidden(&mut self, hidden: bool) -> Task<Message> {
+        let mode = if hidden { Mode::Hidden } else { Mode::Windowed };
+        let windows: Vec<window::Id> = self.mounted.iter().map(|(_, window)| *window).collect();
+        Task::batch(
+            windows
+                .into_iter()
+                .map(move |window| window::set_mode(window, mode)),
+        )
+    }
+
+    /// Closes every panel window; the panels themselves stay configured.
+    fn close_all_panels(&mut self) -> Task<Message> {
+        let windows: Vec<window::Id> = self.mounted.drain(..).map(|(_, window)| window).collect();
+        for panel in &mut self.panels.panels {
+            panel.mounted = false;
+        }
+        self.editing.clear();
+        self.persist_panels();
+        info!(count = windows.len(), "all panels unmounted");
+        Task::batch(windows.into_iter().map(close_window::<Message>))
     }
 
     fn persist_panels(&mut self) {
