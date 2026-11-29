@@ -117,9 +117,8 @@ pub enum Message {
     /// A window reported new geometry: position (unknown on Wayland) and/or
     /// inner size. Used to persist a panel's placement across unmounts.
     Geometry(window::Id, Option<Point>, Option<Size>),
-    /// Minimize a window (panel or main window).
+    /// Minimize a window (the main window; panels do not minimize themselves).
     Minimize(window::Id),
-    MinimizeAllPanels,
     /// Hide/show every mounted panel without unmounting it.
     SetPanelsHidden(bool),
     CloseAllPanels,
@@ -369,7 +368,6 @@ impl App {
             }
             Message::SaveSettings => self.save_settings(),
             Message::Minimize(window) => window::minimize(window, true),
-            Message::MinimizeAllPanels => self.minimize_all_panels(),
             Message::SetPanelsHidden(hidden) => self.set_panels_hidden(hidden),
             Message::CloseAllPanels => self.close_all_panels(),
             Message::ToggleAutostart => self.toggle_autostart(),
@@ -643,21 +641,10 @@ impl App {
         }
     }
 
-    /// Minimizes every mounted panel window.
-    fn minimize_all_panels(&mut self) -> Task<Message> {
-        let windows: Vec<window::Id> = self.mounted.iter().map(|(_, window)| *window).collect();
-        Task::batch(
-            windows
-                .into_iter()
-                .map(|window| window::minimize(window, true)),
-        )
-    }
-
     /// Hides or re-shows every mounted panel without changing `mounted`.
     ///
-    /// Re-showing also clears the minimized flag, because "minimize all" and
-    /// "hide all" are two different mechanisms (`minimize` vs `set_mode`) and a
-    /// window that was minimized would otherwise stay in the taskbar.
+    /// Re-showing also clears the minimized flag: a window that was minimized by
+    /// the session (or by an earlier build) would otherwise stay in the taskbar.
     fn set_panels_hidden(&mut self, hidden: bool) -> Task<Message> {
         let windows: Vec<window::Id> = self.mounted.iter().map(|(_, window)| *window).collect();
         let mut tasks = Vec::with_capacity(windows.len());

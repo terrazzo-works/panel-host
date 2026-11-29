@@ -86,9 +86,6 @@ fn main_view(app: &App) -> Element<'_, Message> {
             button(text("全部刷新").size(12))
                 .on_press(Message::Refresh)
                 .padding([4, 12]),
-            button(text("最小化全部").size(12))
-                .on_press(Message::MinimizeAllPanels)
-                .padding([4, 12]),
             button(text("隐藏面板").size(12))
                 .on_press(Message::SetPanelsHidden(true))
                 .padding([4, 12]),
@@ -524,6 +521,9 @@ fn panel_header(
         .map(|panel| panel.name.clone())
         .unwrap_or_default();
 
+    // A panel only carries the two actions that belong to the surface itself:
+    // refresh its data and enter edit mode. Mounting stays in the main window —
+    // the panel is opened by it, so it does not close or minimize itself.
     row![
         text(title).size(15),
         container("").width(Length::Fill),
@@ -532,12 +532,6 @@ fn panel_header(
             .padding(4),
         button(text(if editing { "✓" } else { "✥" }).size(13))
             .on_press(Message::ToggleEdit(window))
-            .padding(4),
-        button(text("—").size(13))
-            .on_press(Message::Minimize(window))
-            .padding(4),
-        button(text("✕").size(13))
-            .on_press(Message::CloseRequested(window))
             .padding(4),
     ]
     .spacing(6)
