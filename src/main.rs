@@ -20,10 +20,10 @@ use iced::{exit, Color, Point, Size, Subscription, Task, Theme};
 use tracing::{info, warn};
 
 use crate::manifest::LoadedPlugin;
-use crate::panels::{Layout, PanelsConfig};
+use crate::panels::{PanelSpec, PanelsConfig};
 use crate::runtime::{DisplayBlock, PluginFault, Runtime};
 use crate::scheduler::Scheduler;
-use crate::settings::{CredentialProvider, CredentialStore, PanelPrefs};
+use crate::settings::{CredentialProvider, CredentialStore};
 
 const TICK: Duration = Duration::from_millis(100);
 
@@ -61,26 +61,22 @@ struct JobResult {
 
 pub struct App {
     pub scheduler: Scheduler,
+    /// Plugin targeted by the settings popup.
     pub selected: usize,
-    /// Layout + appearance preferences, persisted to `~/.config/terrazzo/panel.json`.
-    pub prefs: PanelPrefs,
-    /// Edit mode exposes the drag / resize / opacity affordances.
-    pub editing: bool,
-    /// Editable copy of the current plugin's config + credential fields.
+    /// Editable copy of the selected plugin's config + credential fields.
     pub draft: BTreeMap<String, String>,
-    pub panel: Option<window::Id>,
-    /// The settings popup, when open. Settings never share the panel surface.
+    /// The management window: plugins, panels, mounting. Closing it quits.
+    pub main_window: Option<window::Id>,
+    /// The per-plugin settings popup.
     pub settings: Option<window::Id>,
-    /// The plugin manager popup, when open.
-    pub manager: Option<window::Id>,
-    /// The panel manager popup, when open.
-    pub panels_window: Option<window::Id>,
-    /// Panel layout and per-panel plugin selection.
+    /// Panel id -> its mounted desktop window.
+    pub mounted: Vec<(String, window::Id)>,
+    /// Desktop panels currently in edit mode (drag / resize / opacity).
+    pub editing: Vec<window::Id>,
+    /// Panels; each one is an independent desktop window.
     pub panels: PanelsConfig,
-    /// Rotation cursor per panel (index into that panel's plugin list).
+    /// Rotation cursor per panel.
     pub cursors: Vec<usize>,
-    /// Rotation cursor for the carousel layout (index into the flattened slides).
-    pub surface_cursor: usize,
     next_rotation: Instant,
     configs: BTreeMap<String, BTreeMap<String, String>>,
     runtime: Arc<Runtime>,
@@ -92,23 +88,18 @@ pub struct App {
 pub enum Message {
     Tick,
     Refresh,
-    ToggleEditMode,
-    DragPanel,
-    ResizePanel(Direction),
-    OpacityChanged(f32),
-    OpenSettings,
-    CloseSettings,
-    OpenManager,
-    CloseManager,
-    OpenPanels,
-    ClosePanels,
-    SetLayout(Layout),
+    ToggleEdit(window::Id),
+    DragPanel(window::Id),
+    ResizePanel(window::Id, Direction),
+    OpacityChanged(window::Id, f32),
+    ToggleMount(usize),
     TogglePanelCarousel(usize),
     TogglePanelPlugin(usize, String),
     AddPanel,
     RemovePanel(usize),
     TogglePlugin(usize),
     OpenSettingsFor(usize),
+    CloseSettings,
     FieldChanged(String, String),
     SaveSettings,
     WindowMoved(window::Id, Point),
@@ -153,12 +144,11 @@ impl App {
             .map(|plugin| (plugin.manifest.id.clone(), load_config(plugin)))
             .collect();
 
-        let prefs = settings::load_panel_prefs();
-        let panel_layout = panels::load();
-        let cursors = vec![0; panel_layout.panels.len()];
+        let panel_config = panels::load();
+        let cursors = vec![0; panel_config.panels.len()];
 
         let now = Instant::now();
-        let next_rotation = now + Duration::from_secs(panel_layout.rotation_secs);
+        let next_rotation = now + Duration::from_secs(panel_config.rotation_secs);
         let mut scheduler = Scheduler::new(plugins, now);
 
         // Restore the user's enable/disable choices before the first dispatch.
@@ -175,16 +165,13 @@ impl App {
         let mut app = App {
             scheduler,
             selected: 0,
-            prefs: prefs.clone(),
-            editing: false,
             draft: BTreeMap::new(),
-            panel: None,
+            main_window: None,
             settings: None,
-            manager: None,
-            panels_window: None,
-            panels: panel_layout,
+            mounted: Vec::new(),
+            editing: Vec::new(),
+            panels: panel_config,
             cursors,
-            surface_cursor: 0,
             next_rotation,
             configs,
             runtime,
@@ -193,29 +180,30 @@ impl App {
         };
         app.pump(now);
 
-        let panel_settings = window::Settings {
-            size: Size::new(prefs.width, prefs.height),
-            min_size: Some(Size::new(240.0, 180.0)),
-            position: match (prefs.x, prefs.y) {
-                (Some(x), Some(y)) => Position::Specific(Point::new(x, y)),
-                _ => Position::Default,
-            },
-            decorations: false,
+        // The management window is the app's home.
+        let manager = window::Settings {
+            size: Size::new(960.0, 700.0),
+            min_size: Some(Size::new(680.0, 440.0)),
+            decorations: true,
             transparent: true,
             resizable: true,
-            level: Level::AlwaysOnTop,
+            level: Level::Normal,
             ..window::Settings::default()
         };
-        let (id, open) = window::open(panel_settings);
-        app.panel = Some(id);
+        let (main_id, open_main) = window::open(manager);
+        app.main_window = Some(main_id);
+        info!(?main_id, "management window opened");
 
-        (
-            app,
-            open.map(|id| {
-                info!(?id, "panel window opened");
-                Message::Tick
-            }),
-        )
+        let mut tasks = vec![open_main.map(|_| Message::Tick)];
+
+        // Re-mount the desktop panels that were open last time.
+        for index in 0..app.panels.panels.len() {
+            if app.panels.panels[index].mounted {
+                tasks.push(app.mount_panel(index));
+            }
+        }
+
+        (app, Task::batch(tasks))
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -232,34 +220,38 @@ impl App {
                 self.scheduler.force_all(Instant::now());
                 Task::none()
             }
-            Message::ToggleEditMode => {
-                self.editing = !self.editing;
-                info!(editing = self.editing, "edit mode toggled");
+            Message::ToggleEdit(window) => {
+                if let Some(position) = self.editing.iter().position(|id| *id == window) {
+                    self.editing.remove(position);
+                } else {
+                    self.editing.push(window);
+                }
                 Task::none()
             }
-            Message::DragPanel => match self.panel {
-                Some(id) => window::drag(id),
-                None => Task::none(),
-            },
-            Message::ResizePanel(direction) => match self.panel {
-                Some(id) => window::drag_resize(id, direction),
-                None => Task::none(),
-            },
-            Message::OpacityChanged(opacity) => {
-                self.prefs.opacity = opacity.clamp(PanelPrefs::MIN_OPACITY, 1.0);
-                self.persist_prefs();
+            Message::DragPanel(window) => window::drag(window),
+            Message::ResizePanel(window, direction) => window::drag_resize(window, direction),
+            Message::OpacityChanged(window, opacity) => {
+                if let Some(index) = self.panel_for_window(window) {
+                    if let Some(panel) = self.panels.panels.get_mut(index) {
+                        panel.opacity = opacity.clamp(PanelSpec::MIN_OPACITY, 1.0);
+                    }
+                    self.persist_panels();
+                }
                 Task::none()
             }
-            Message::OpenSettings => self.open_settings(),
-            Message::CloseSettings => self.close_settings(),
-            Message::OpenManager => self.open_manager(),
-            Message::CloseManager => self.close_manager(),
-            Message::OpenPanels => self.open_panels_window(),
-            Message::ClosePanels => self.close_panels_window(),
-            Message::SetLayout(layout) => {
-                self.panels.layout = layout;
-                self.persist_panels();
-                Task::none()
+            Message::ToggleMount(index) => {
+                let mounted = self
+                    .panels
+                    .panels
+                    .get(index)
+                    .and_then(|panel| self.panel_window(&panel.id))
+                    .is_some();
+
+                if mounted {
+                    self.unmount_panel(index)
+                } else {
+                    self.mount_panel(index)
+                }
             }
             Message::TogglePanelCarousel(index) => {
                 if let Some(panel) = self.panels.panels.get_mut(index) {
@@ -274,22 +266,15 @@ impl App {
                 Task::none()
             }
             Message::AddPanel => {
+                let id = self.panels.next_id();
                 let name = format!("面板 {}", self.panels.panels.len() + 1);
-                self.panels.panels.push(panels::PanelSpec::new(name));
+                self.panels.panels.push(PanelSpec::new(id, name));
                 self.cursors.push(0);
                 self.persist_panels();
                 Task::none()
             }
-            Message::RemovePanel(index) => {
-                if self.panels.panels.len() > 1 && index < self.panels.panels.len() {
-                    self.panels.panels.remove(index);
-                    if index < self.cursors.len() {
-                        self.cursors.remove(index);
-                    }
-                    self.persist_panels();
-                }
-                Task::none()
-            }
+            Message::RemovePanel(index) => self.remove_panel(index),
+            Message::CloseSettings => self.close_settings(),
             Message::TogglePlugin(index) => {
                 let enabled = match self.scheduler.get(index) {
                     Some(slot) => !slot.enabled,
@@ -307,19 +292,23 @@ impl App {
                 }
                 Task::none()
             }
-            Message::WindowMoved(id, point) => {
-                if Some(id) == self.panel {
-                    self.prefs.x = Some(point.x);
-                    self.prefs.y = Some(point.y);
-                    self.persist_prefs();
+            Message::WindowMoved(window, point) => {
+                if let Some(index) = self.panel_for_window(window) {
+                    if let Some(panel) = self.panels.panels.get_mut(index) {
+                        panel.x = Some(point.x);
+                        panel.y = Some(point.y);
+                    }
+                    self.persist_panels();
                 }
                 Task::none()
             }
-            Message::WindowResized(id, size) => {
-                if Some(id) == self.panel {
-                    self.prefs.width = size.width;
-                    self.prefs.height = size.height;
-                    self.persist_prefs();
+            Message::WindowResized(window, size) => {
+                if let Some(index) = self.panel_for_window(window) {
+                    if let Some(panel) = self.panels.panels.get_mut(index) {
+                        panel.width = size.width;
+                        panel.height = size.height;
+                    }
+                    self.persist_panels();
                 }
                 Task::none()
             }
@@ -328,31 +317,128 @@ impl App {
                 Task::none()
             }
             Message::SaveSettings => self.save_settings(),
-            Message::CloseRequested(id) => {
-                if Some(id) == self.panel {
-                    info!("panel closed, shutting down");
-                    exit()
-                } else {
-                    if Some(id) == self.settings {
-                        self.settings = None;
-                        self.draft.clear();
-                    }
-                    if Some(id) == self.manager {
-                        self.manager = None;
-                    }
-                    if Some(id) == self.panels_window {
-                        self.panels_window = None;
-                    }
-                    window::close(id)
+            Message::CloseRequested(window) => {
+                if Some(window) == self.main_window {
+                    info!("management window closed, shutting down");
+                    return exit();
                 }
+
+                if Some(window) == self.settings {
+                    self.settings = None;
+                    self.draft.clear();
+                    return close_window(window);
+                }
+
+                if let Some(index) = self.panel_for_window(window) {
+                    if let Some(panel) = self.panels.panels.get_mut(index) {
+                        panel.mounted = false;
+                    }
+                    self.mounted.retain(|(_, id)| *id != window);
+                    self.editing.retain(|id| *id != window);
+                    self.persist_panels();
+                    info!(?window, "panel window closed");
+                }
+
+                close_window(window)
             }
         }
     }
 
-    fn persist_prefs(&self) {
-        if let Err(err) = settings::save_panel_prefs(&self.prefs) {
-            warn!(%err, "failed to persist panel preferences");
+    /// The window showing `panel_id`, if that panel is mounted.
+    pub fn panel_window(&self, panel_id: &str) -> Option<window::Id> {
+        self.mounted
+            .iter()
+            .find(|(id, _)| id == panel_id)
+            .map(|(_, window)| *window)
+    }
+
+    /// The panel index rendered by `window`, if it is a desktop panel.
+    pub fn panel_for_window(&self, window: window::Id) -> Option<usize> {
+        let panel_id = self
+            .mounted
+            .iter()
+            .find(|(_, id)| *id == window)
+            .map(|(panel, _)| panel.clone())?;
+
+        self.panels
+            .panels
+            .iter()
+            .position(|panel| panel.id == panel_id)
+    }
+
+    /// Opens the desktop window for `index` (idempotent).
+    fn mount_panel(&mut self, index: usize) -> Task<Message> {
+        let Some(panel) = self.panels.panels.get(index).cloned() else {
+            return Task::none();
+        };
+        if self.panel_window(&panel.id).is_some() {
+            return Task::none();
         }
+
+        let settings = window::Settings {
+            size: Size::new(panel.width, panel.height),
+            min_size: Some(Size::new(200.0, 140.0)),
+            position: match (panel.x, panel.y) {
+                (Some(x), Some(y)) => Position::Specific(Point::new(x, y)),
+                _ => Position::Default,
+            },
+            decorations: false,
+            transparent: true,
+            resizable: true,
+            level: Level::AlwaysOnTop,
+            ..window::Settings::default()
+        };
+
+        let (id, open) = window::open(settings);
+        self.mounted.push((panel.id.clone(), id));
+        if let Some(slot) = self.panels.panels.get_mut(index) {
+            slot.mounted = true;
+        }
+        self.persist_panels();
+
+        info!(?id, panel = panel.id, "panel mounted");
+        open.map(|_| Message::Tick)
+    }
+
+    /// Closes the desktop window for `index`; the panel keeps its settings.
+    fn unmount_panel(&mut self, index: usize) -> Task<Message> {
+        let Some(panel) = self.panels.panels.get(index).cloned() else {
+            return Task::none();
+        };
+        let Some(window) = self.panel_window(&panel.id) else {
+            return Task::none();
+        };
+
+        self.mounted.retain(|(id, _)| *id != panel.id);
+        self.editing.retain(|id| *id != window);
+        if let Some(slot) = self.panels.panels.get_mut(index) {
+            slot.mounted = false;
+        }
+        self.persist_panels();
+
+        info!(?window, panel = panel.id, "panel unmounted");
+        close_window(window)
+    }
+
+    fn remove_panel(&mut self, index: usize) -> Task<Message> {
+        if self.panels.panels.len() <= 1 || index >= self.panels.panels.len() {
+            return Task::none();
+        }
+
+        let window = self.panel_window(&self.panels.panels[index].id);
+        self.panels.panels.remove(index);
+        if index < self.cursors.len() {
+            self.cursors.remove(index);
+        }
+        if let Some(window) = window {
+            self.mounted.retain(|(_, id)| *id != window);
+            self.editing.retain(|id| *id != window);
+            self.persist_panels();
+            return close_window(window);
+        }
+
+        self.persist_panels();
+        Task::none()
     }
 
     /// Opens the settings popup. Settings never live on the panel surface.
@@ -390,36 +476,6 @@ impl App {
         }
     }
 
-    /// Opens the plugin manager popup: enable/disable, per-plugin settings.
-    fn open_manager(&mut self) -> Task<Message> {
-        if self.manager.is_some() {
-            return Task::none();
-        }
-
-        let popup = window::Settings {
-            size: Size::new(560.0, 520.0),
-            min_size: Some(Size::new(460.0, 320.0)),
-            decorations: true,
-            transparent: true,
-            resizable: true,
-            level: Level::Normal,
-            ..window::Settings::default()
-        };
-
-        let (id, open) = window::open(popup);
-        self.manager = Some(id);
-        info!(?id, "plugin manager opened");
-
-        open.map(|_| Message::Tick)
-    }
-
-    fn close_manager(&mut self) -> Task<Message> {
-        match self.manager.take() {
-            Some(id) => window::close(id),
-            None => Task::none(),
-        }
-    }
-
     /// Persists which plugins are switched off (ids only, no settings).
     fn persist_toggles(&self) {
         let disabled: Vec<String> = self
@@ -435,17 +491,12 @@ impl App {
         }
     }
 
-    /// Advances every carousel on its own cadence.
+    /// Advances every carousel that has more than one plugin.
     fn rotate(&mut self, now: Instant) {
         if now < self.next_rotation {
             return;
         }
         self.next_rotation = now + Duration::from_secs(self.panels.rotation_secs);
-        self.surface_cursor = self.surface_cursor.wrapping_add(1);
-
-        if self.panels.layout != Layout::Tiled {
-            return;
-        }
 
         let counts: Vec<usize> = self
             .panels
@@ -486,49 +537,6 @@ impl App {
                 .iter()
                 .filter_map(|id| slots.iter().position(|slot| slot.id() == id))
                 .collect()
-        }
-    }
-
-    /// Flattened `(panel, plugin)` list used by the carousel layout.
-    pub fn slides(&self) -> Vec<(usize, usize)> {
-        self.panels
-            .panels
-            .iter()
-            .enumerate()
-            .flat_map(|(index, panel)| {
-                self.panel_plugins(panel)
-                    .into_iter()
-                    .map(move |plugin| (index, plugin))
-            })
-            .collect()
-    }
-
-    fn open_panels_window(&mut self) -> Task<Message> {
-        if self.panels_window.is_some() {
-            return Task::none();
-        }
-
-        let popup = window::Settings {
-            size: Size::new(620.0, 560.0),
-            min_size: Some(Size::new(480.0, 340.0)),
-            decorations: true,
-            transparent: true,
-            resizable: true,
-            level: Level::Normal,
-            ..window::Settings::default()
-        };
-
-        let (id, open) = window::open(popup);
-        self.panels_window = Some(id);
-        info!(?id, "panel manager opened");
-
-        open.map(|_| Message::Tick)
-    }
-
-    fn close_panels_window(&mut self) -> Task<Message> {
-        match self.panels_window.take() {
-            Some(id) => window::close(id),
-            None => Task::none(),
         }
     }
 
@@ -638,6 +646,10 @@ impl App {
             }),
         ])
     }
+}
+
+fn close_window<T>(window: window::Id) -> Task<T> {
+    window::close(window)
 }
 
 /// Manifest defaults, overlaid with persisted (non-secret) values.

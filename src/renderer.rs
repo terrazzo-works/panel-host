@@ -9,9 +9,8 @@ use iced::widget::{
 use iced::window::{self, Direction};
 use iced::{Border, Color, Element, Length, Shadow, Theme};
 
-use crate::panels::Layout;
+use crate::panels::PanelSpec;
 use crate::runtime::{BadgeStatus, DisplayBlock};
-use crate::settings::PanelPrefs;
 use crate::{App, Message};
 
 const HAIRLINE: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.08);
@@ -21,36 +20,230 @@ fn panel_bg(alpha: f32) -> Color {
     Color::from_rgba(0.07, 0.08, 0.11, alpha)
 }
 
-/// Dispatches on the window id: the panel and the settings popup are separate
-/// OS windows with completely different chrome.
+/// Dispatches on the window id: management window, desktop panels and the
+/// settings popup are separate OS windows with different chrome.
 pub fn view(app: &App, window: window::Id) -> Element<'_, Message> {
-    if Some(window) == app.settings {
+    if Some(window) == app.main_window {
+        main_view(app)
+    } else if Some(window) == app.settings {
         settings_window(app)
-    } else if Some(window) == app.manager {
-        manager_window(app)
-    } else if Some(window) == app.panels_window {
-        panels_window(app)
+    } else if let Some(index) = app.panel_for_window(window) {
+        panel_window(app, index, window)
     } else {
-        panel(app)
+        hint("这个窗口没有对应的视图")
     }
 }
 
-fn panel(app: &App) -> Element<'_, Message> {
-    let surface = surface(app);
+/// The management window: plugins on top, panels below.
+fn main_view(app: &App) -> Element<'_, Message> {
+    let content = column![
+        row![
+            text("Terrazzo Panel").size(20),
+            container("").width(Length::Fill),
+            text(format!(
+                "{} 个插件 · {} 个面板 · 每 {}s 轮换",
+                app.scheduler.slots().len(),
+                app.panels.panels.len(),
+                app.panels.rotation_secs
+            ))
+            .size(11)
+            .color(MUTED),
+        ]
+        .align_y(iced::Alignment::Center),
+        text("插件").size(12).color(MUTED),
+        scrollable(plugin_list(app)).height(Length::Shrink),
+        text("面板 · 每个面板都是可挂载到桌面的独立窗口")
+            .size(12)
+            .color(MUTED),
+        scrollable(panel_list(app)).height(Length::Fill),
+        row![
+            button(text("新增面板").size(12))
+                .on_press(Message::AddPanel)
+                .padding([4, 12]),
+            button(text("全部刷新").size(12))
+                .on_press(Message::Refresh)
+                .padding([4, 12]),
+        ]
+        .spacing(8),
+    ]
+    .spacing(10)
+    .width(Length::Fill)
+    .height(Length::Fill);
 
-    let mut content = column![header(app)].spacing(10).width(Length::Fill);
+    popup_card(content.into())
+}
 
-    if app.editing {
-        content = content.push(edit_bar()).push(edit_controls(app));
+/// One row per plugin: enable/disable and open its settings popup.
+fn plugin_list(app: &App) -> Element<'_, Message> {
+    let mut list = column![].spacing(6).width(Length::Fill);
+
+    if app.scheduler.is_empty() {
+        list = list.push(hint(
+            "没有安装插件 · 把插件目录放进 $XDG_DATA_HOME/terrazzo/plugins",
+        ));
+        return list.into();
+    }
+
+    for (index, slot) in app.scheduler.slots().iter().enumerate() {
+        let state = if slot.enabled {
+            slot.state.label()
+        } else {
+            "disabled"
+        };
+
+        list = list.push(
+            container(
+                row![
+                    column![
+                        text(format!(
+                            "{} · {}",
+                            slot.display_name(),
+                            slot.plugin.manifest.version
+                        ))
+                        .size(13),
+                        text(format!("{} · {state}", slot.id()))
+                            .size(10)
+                            .color(MUTED),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                    button(text(if slot.enabled { "禁用" } else { "启用" }).size(11))
+                        .on_press(Message::TogglePlugin(index))
+                        .padding([3, 8]),
+                    button(text("设置").size(11))
+                        .on_press(Message::OpenSettingsFor(index))
+                        .padding([3, 8]),
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center),
+            )
+            .padding(8)
+            .width(Length::Fill)
+            .style(card_style),
+        );
+    }
+
+    list.into()
+}
+
+/// One card per panel: mount/unmount, pick plugins, toggle its carousel.
+fn panel_list(app: &App) -> Element<'_, Message> {
+    let mut list = column![].spacing(8).width(Length::Fill);
+
+    for (index, panel) in app.panels.panels.iter().enumerate() {
+        let mounted = app.panel_window(&panel.id).is_some();
+
+        let mut chips = row![].spacing(6).width(Length::Fill);
+        for slot in app.scheduler.slots() {
+            let selected = panel.plugins.iter().any(|id| id == slot.id());
+            let label = if selected {
+                format!("✓ {}", slot.display_name())
+            } else {
+                slot.display_name().to_owned()
+            };
+
+            chips = chips.push(
+                button(text(label).size(11))
+                    .on_press(Message::TogglePanelPlugin(index, slot.id().to_owned()))
+                    .padding([3, 8]),
+            );
+        }
+
+        list = list.push(
+            container(
+                column![
+                    row![
+                        text(panel.name.clone()).size(13),
+                        text(if mounted {
+                            "· 已挂载"
+                        } else {
+                            "· 未挂载"
+                        })
+                        .size(10)
+                        .color(MUTED),
+                        container("").width(Length::Fill),
+                        button(
+                            text(if panel.carousel {
+                                "轮播 ✓"
+                            } else {
+                                "轮播"
+                            })
+                            .size(11)
+                        )
+                        .on_press(Message::TogglePanelCarousel(index))
+                        .padding([3, 8]),
+                        button(
+                            text(if mounted {
+                                "关闭面板"
+                            } else {
+                                "挂载到桌面"
+                            })
+                            .size(11)
+                        )
+                        .on_press(Message::ToggleMount(index))
+                        .padding([3, 8]),
+                        button(text("删除").size(11))
+                            .on_press(Message::RemovePanel(index))
+                            .padding([3, 8]),
+                    ]
+                    .spacing(6)
+                    .align_y(iced::Alignment::Center),
+                    chips,
+                ]
+                .spacing(8)
+                .width(Length::Fill),
+            )
+            .padding(8)
+            .width(Length::Fill)
+            .style(card_style),
+        );
+    }
+
+    list.into()
+}
+
+/// A mounted desktop panel: borderless, transparent, always on top.
+fn panel_window(app: &App, index: usize, window: window::Id) -> Element<'_, Message> {
+    let Some(panel) = app.panels.panels.get(index) else {
+        return hint("面板不存在");
+    };
+
+    let editing = app.editing.contains(&window);
+    let plugins = app.panel_plugins(panel);
+    let shown: Vec<usize> = if panel.carousel && plugins.len() > 1 {
+        let cursor = app.cursors.get(index).copied().unwrap_or(0);
+        vec![plugins[cursor % plugins.len()]]
+    } else {
+        plugins
+    };
+
+    let mut body = column![].spacing(8).width(Length::Fill);
+
+    if shown.is_empty() {
+        body = body.push(hint("此面板还没有插件 · 在管理窗口里勾选"));
+    }
+
+    for plugin in shown {
+        body = body.push(plugin_section(app, plugin));
+    }
+
+    let mut content = column![panel_header(app, index, window, editing)]
+        .spacing(10)
+        .width(Length::Fill);
+
+    if editing {
+        content = content
+            .push(edit_bar(window))
+            .push(edit_controls(panel, window));
     }
 
     let content = content
-        .push(surface)
-        .push(footer(app))
+        .push(body)
+        .push(panel_footer(app, index))
         .width(Length::Fill)
         .height(Length::Fill);
 
-    let alpha = app.prefs.opacity;
+    let alpha = panel.opacity;
 
     container(content)
         .padding(14)
@@ -74,86 +267,20 @@ fn panel(app: &App) -> Element<'_, Message> {
         .into()
 }
 
-/// Renders the main surface according to the configured layout.
-///
-/// `Carousel` shows one `(panel, plugin)` slide at a time; `Tiled` stacks every
-/// panel and lets each of them rotate internally.
-fn surface(app: &App) -> Element<'_, Message> {
-    if app.scheduler.is_empty() {
-        return hint("No plugins installed.\nDrop a plugin package into the plugins directory.");
-    }
-
-    match app.panels.layout {
-        Layout::Carousel => {
-            let slides = app.slides();
-            if slides.is_empty() {
-                return hint("没有可展示的插件 · 用 ▦ 面板管理选择插件");
-            }
-            let (panel_index, plugin_index) = slides[app.surface_cursor % slides.len()];
-            panel_card(app, panel_index, &[plugin_index])
-        }
-        Layout::Tiled => {
-            let mut stack = column![].spacing(10).width(Length::Fill);
-
-            for (index, panel) in app.panels.panels.iter().enumerate() {
-                let plugins = app.panel_plugins(panel);
-                let shown: Vec<usize> = if panel.carousel && plugins.len() > 1 {
-                    let cursor = app.cursors.get(index).copied().unwrap_or(0);
-                    vec![plugins[cursor % plugins.len()]]
-                } else {
-                    plugins
-                };
-
-                stack = stack.push(panel_card(app, index, &shown));
-            }
-
-            scrollable(stack).height(Length::Fill).into()
-        }
-    }
-}
-
 fn hint(message: impl Into<String>) -> Element<'static, Message> {
-    text(message.into()).size(13).color(MUTED).into()
+    text(message.into()).size(12).color(MUTED).into()
 }
 
-/// One configured panel: a titled card holding its plugins' sections.
-fn panel_card<'a>(app: &'a App, index: usize, plugins: &[usize]) -> Element<'a, Message> {
-    let name = app
-        .panels
-        .panels
-        .get(index)
-        .map(|panel| panel.name.clone())
-        .unwrap_or_default();
-
-    let mut card = column![row![
-        text(name).size(10).color(MUTED),
-        container("").width(Length::Fill),
-    ]
-    .align_y(iced::Alignment::Center)]
-    .spacing(8)
-    .width(Length::Fill);
-
-    if plugins.is_empty() {
-        card = card.push(hint("此面板还没有选择插件"));
+fn card_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Color::from_rgba(1.0, 1.0, 1.0, 0.04).into()),
+        border: Border {
+            radius: 8.0.into(),
+            width: 1.0,
+            color: HAIRLINE,
+        },
+        ..container::Style::default()
     }
-
-    for &plugin in plugins {
-        card = card.push(plugin_section(app, plugin));
-    }
-
-    container(card)
-        .padding(10)
-        .width(Length::Fill)
-        .style(|_theme: &Theme| container::Style {
-            background: Some(Color::from_rgba(1.0, 1.0, 1.0, 0.03).into()),
-            border: Border {
-                radius: 10.0.into(),
-                width: 1.0,
-                color: HAIRLINE,
-            },
-            ..container::Style::default()
-        })
-        .into()
 }
 
 /// One plugin inside a panel card.
@@ -188,102 +315,6 @@ fn plugin_section(app: &App, index: usize) -> Element<'_, Message> {
     }
 
     section.into()
-}
-
-/// The panel manager: layout, per-panel plugin selection, panel lifecycle.
-fn panels_window(app: &App) -> Element<'_, Message> {
-    let mut stack = column![].spacing(10).width(Length::Fill);
-
-    for (index, panel) in app.panels.panels.iter().enumerate() {
-        let mut chips = row![].spacing(6).width(Length::Fill);
-        let mut has_plugins = false;
-
-        for slot in app.scheduler.slots() {
-            has_plugins = true;
-            let selected = panel.plugins.iter().any(|id| id == slot.id());
-            let label = if selected {
-                format!("✓ {}", slot.display_name())
-            } else {
-                slot.display_name().to_owned()
-            };
-
-            chips = chips.push(
-                button(text(label).size(11))
-                    .on_press(Message::TogglePanelPlugin(index, slot.id().to_owned()))
-                    .padding([3, 8]),
-            );
-        }
-
-        if !has_plugins {
-            chips = chips.push(text("没有可用插件").size(10).color(MUTED));
-        }
-
-        let header = row![
-            text(panel.name.clone()).size(13),
-            container("").width(Length::Fill),
-            button(
-                text(if panel.carousel {
-                    "轮播 ✓"
-                } else {
-                    "轮播"
-                })
-                .size(11)
-            )
-            .on_press(Message::TogglePanelCarousel(index))
-            .padding([3, 8]),
-            button(text("删除").size(11))
-                .on_press(Message::RemovePanel(index))
-                .padding([3, 8]),
-        ]
-        .spacing(6)
-        .align_y(iced::Alignment::Center);
-
-        stack = stack.push(
-            container(column![header, chips].spacing(8).width(Length::Fill))
-                .padding(8)
-                .width(Length::Fill)
-                .style(|_theme: &Theme| container::Style {
-                    background: Some(Color::from_rgba(1.0, 1.0, 1.0, 0.04).into()),
-                    border: Border {
-                        radius: 8.0.into(),
-                        width: 1.0,
-                        color: HAIRLINE,
-                    },
-                    ..container::Style::default()
-                }),
-        );
-    }
-
-    let rotation = app.panels.rotation_secs;
-
-    popup_card(
-        column![
-            text("面板管理").size(15),
-            row![
-                text("布局").size(11).color(MUTED),
-                button(text(format!("{}（点击切换）", app.panels.layout.label())).size(11))
-                    .on_press(Message::SetLayout(app.panels.layout.next()))
-                    .padding([3, 8]),
-                text(format!("每 {rotation}s 轮换")).size(10).color(MUTED),
-            ]
-            .spacing(8)
-            .align_y(iced::Alignment::Center),
-            text("不勾选任何插件的面板 = 展示全部已启用插件")
-                .size(10)
-                .color(MUTED),
-            scrollable(stack).height(Length::Fill),
-            row![
-                button(text("新增面板").size(11))
-                    .on_press(Message::AddPanel)
-                    .padding([3, 8]),
-                button(text("Close").size(12)).on_press(Message::ClosePanels),
-            ]
-            .spacing(8),
-        ]
-        .spacing(12)
-        .height(Length::Fill)
-        .into(),
-    )
 }
 
 /// Maps one contract block to a widget. The contract drives the palette.
@@ -341,12 +372,18 @@ fn status_tint(status: BadgeStatus) -> Color {
     Color::from_rgba(base.r, base.g, base.b, 0.14)
 }
 
-fn header(app: &App) -> Element<'_, Message> {
+fn panel_header(
+    app: &App,
+    index: usize,
+    window: window::Id,
+    editing: bool,
+) -> Element<'_, Message> {
     let title = app
-        .scheduler
-        .get(app.selected)
-        .map(|slot| slot.display_name().to_owned())
-        .unwrap_or_else(|| "Terrazzo".to_owned());
+        .panels
+        .panels
+        .get(index)
+        .map(|panel| panel.name.clone())
+        .unwrap_or_default();
 
     row![
         text(title).size(15),
@@ -354,17 +391,8 @@ fn header(app: &App) -> Element<'_, Message> {
         button(text("↻").size(13))
             .on_press(Message::Refresh)
             .padding(4),
-        button(text("☰").size(13))
-            .on_press(Message::OpenManager)
-            .padding(4),
-        button(text("▦").size(13))
-            .on_press(Message::OpenPanels)
-            .padding(4),
-        button(text("⚙").size(13))
-            .on_press(Message::OpenSettings)
-            .padding(4),
-        button(text(if app.editing { "✓" } else { "✥" }).size(13))
-            .on_press(Message::ToggleEditMode)
+        button(text(if editing { "✓" } else { "✥" }).size(13))
+            .on_press(Message::ToggleEdit(window))
             .padding(4),
     ]
     .spacing(6)
@@ -374,51 +402,60 @@ fn header(app: &App) -> Element<'_, Message> {
 
 /// Edit mode: the panel is decoration-less, so the window can only be moved or
 /// resized through explicit `window::drag` / `window::drag_resize` calls.
-fn edit_bar() -> Element<'static, Message> {
+fn edit_bar(window: window::Id) -> Element<'static, Message> {
     mouse_area(
         container(text("✥ 按住拖动窗口").size(11).color(MUTED))
             .width(Length::Fill)
             .center_x(Length::Fill)
             .padding([4, 6]),
     )
-    .on_press(Message::DragPanel)
+    .on_press(Message::DragPanel(window))
     .into()
 }
 
-fn edit_controls(app: &App) -> Element<'_, Message> {
+fn edit_controls(panel: &PanelSpec, window: window::Id) -> Element<'_, Message> {
     row![
         text("透明度").size(11).color(MUTED),
-        slider(
-            PanelPrefs::MIN_OPACITY..=1.0,
-            app.prefs.opacity,
-            Message::OpacityChanged
-        )
+        slider(PanelSpec::MIN_OPACITY..=1.0, panel.opacity, move |value| {
+            Message::OpacityChanged(window, value)
+        })
         .width(Length::Fill),
-        resize_handle("↔", Direction::East),
-        resize_handle("↕", Direction::South),
-        resize_handle("◢", Direction::SouthEast),
+        resize_handle("↔", window, Direction::East),
+        resize_handle("↕", window, Direction::South),
+        resize_handle("◢", window, Direction::SouthEast),
     ]
     .spacing(8)
     .align_y(iced::Alignment::Center)
     .into()
 }
 
-fn resize_handle(label: &'static str, direction: Direction) -> Element<'static, Message> {
+fn resize_handle(
+    label: &'static str,
+    window: window::Id,
+    direction: Direction,
+) -> Element<'static, Message> {
     mouse_area(text(label).size(12).color(MUTED))
-        .on_press(Message::ResizePanel(direction))
+        .on_press(Message::ResizePanel(window, direction))
         .into()
 }
 
-fn footer(app: &App) -> Element<'_, Message> {
-    let status = match app.scheduler.get(app.selected) {
-        Some(slot) => match (&slot.error, slot.state.label()) {
-            (Some(error), _) => format!("{} · {}", slot.state.label(), error),
-            (None, state) => {
-                let last = slot.last_run.map(|_| " · just now").unwrap_or_default();
-                format!("{state}{last}")
-            }
-        },
-        None => "no plugin selected".to_owned(),
+fn panel_footer(app: &App, index: usize) -> Element<'_, Message> {
+    let Some(panel) = app.panels.panels.get(index) else {
+        return hint("");
+    };
+
+    let plugins = app.panel_plugins(panel);
+    let cursor = app.cursors.get(index).copied().unwrap_or(0);
+
+    let status = if panel.carousel && plugins.len() > 1 {
+        format!(
+            "轮播 {}/{} · 每 {}s",
+            cursor % plugins.len() + 1,
+            plugins.len(),
+            app.panels.rotation_secs
+        )
+    } else {
+        format!("{} 个插件", plugins.len())
     };
 
     text(status).size(11).color(MUTED).into()
@@ -441,78 +478,6 @@ fn popup_card(content: Element<'_, Message>) -> Element<'_, Message> {
             ..container::Style::default()
         })
         .into()
-}
-
-/// The plugin manager: enable/disable every plugin and jump to its settings.
-fn manager_window(app: &App) -> Element<'_, Message> {
-    let mut list = column![].spacing(8).width(Length::Fill);
-
-    if app.scheduler.is_empty() {
-        list = list.push(text("没有安装任何插件").size(12).color(MUTED));
-    }
-
-    for (index, slot) in app.scheduler.slots().iter().enumerate() {
-        let state = if slot.enabled {
-            slot.state.label()
-        } else {
-            "disabled"
-        };
-
-        let actions = row![
-            button(text(if slot.enabled { "禁用" } else { "启用" }).size(11))
-                .on_press(Message::TogglePlugin(index))
-                .padding([3, 8]),
-            button(text("设置").size(11))
-                .on_press(Message::OpenSettingsFor(index))
-                .padding([3, 8]),
-        ]
-        .spacing(6);
-
-        let entry = row![
-            column![
-                text(format!(
-                    "{} · {}",
-                    slot.display_name(),
-                    slot.plugin.manifest.version
-                ))
-                .size(13),
-                text(format!("{} · {state}", slot.id()))
-                    .size(10)
-                    .color(MUTED),
-            ]
-            .spacing(2)
-            .width(Length::Fill),
-            actions,
-        ]
-        .spacing(8)
-        .align_y(iced::Alignment::Center);
-
-        list = list.push(container(entry).padding(8).width(Length::Fill).style(
-            |_theme: &Theme| container::Style {
-                background: Some(Color::from_rgba(1.0, 1.0, 1.0, 0.04).into()),
-                border: Border {
-                    radius: 8.0.into(),
-                    width: 1.0,
-                    color: HAIRLINE,
-                },
-                ..container::Style::default()
-            },
-        ));
-    }
-
-    popup_card(
-        column![
-            text("插件管理").size(15),
-            text("禁用后不再调度，已渲染内容会清空；配置与凭据保留。")
-                .size(10)
-                .color(MUTED),
-            scrollable(list).height(Length::Fill),
-            row![button(text("Close").size(12)).on_press(Message::CloseManager)].spacing(8),
-        ]
-        .spacing(12)
-        .height(Length::Fill)
-        .into(),
-    )
 }
 
 /// The settings popup is its own OS window: the panel surface stays a dashboard.
