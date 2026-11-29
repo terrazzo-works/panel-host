@@ -4,6 +4,13 @@
 //! [`Runtime`] (how to run it safely) and the settings state. Widget construction
 //! lives exclusively in [`renderer`].
 
+// Windows: release 构建走 GUI 子系统，双击不会先弹一个黑色控制台窗口。
+// 只在 release 生效 —— `cargo run` 时仍保留控制台，日志看得见。
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
 mod manifest;
 mod panels;
 mod prefs;

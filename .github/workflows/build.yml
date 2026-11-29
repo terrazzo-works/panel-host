@@ -65,59 +65,67 @@ jobs:
         run: cargo test --locked
 
   build-linux:
-    name: build x86_64-unknown-linux-gnu
+    name: build · linux x86_64 + aarch64
     needs: checks
     if: ${{ github.event.inputs.target == '' || github.event.inputs.target == 'x86_64-unknown-linux-gnu' }}
     runs-on: ubuntu-latest
-    env:
-      TARGET: x86_64-unknown-linux-gnu
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-gnu
+          targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu
+
+      - name: aarch64 cross linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu
 
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: panel-host
-          key: ${{ env.TARGET }}
+          key: linux-both
 
-      - name: cargo build --release
-        run: cargo build --release --locked --bin "$BIN" --target "$TARGET"
+      - name: cargo build (x86_64)
+        run: cargo build --release --locked --bin "$BIN" --target x86_64-unknown-linux-gnu
+
+      - name: cargo build (aarch64)
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: cargo build --release --locked --bin "$BIN" --target aarch64-unknown-linux-gnu
 
       - name: package
         shell: bash
         run: |
           set -eu
-          OUT="${BIN}-${GITHUB_SHA::7}-${TARGET}"
-          STAGE="${RUNNER_TEMP}/pkg/$OUT"
-          mkdir -p "$STAGE" dist
-          cp "target/${TARGET}/release/${BIN}" "$STAGE/"
-          cp README.md LICENSE "$STAGE/"
-          tar -C "${RUNNER_TEMP}/pkg" -czf "dist/$OUT.tar.gz" "$OUT"
-          ( cd dist && shasum -a 256 "$OUT.tar.gz" > "$OUT.tar.gz.sha256" )
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+            OUT="${BIN}-${GITHUB_SHA::7}-${target}"
+            STAGE="${RUNNER_TEMP}/pkg/$OUT"
+            mkdir -p "$STAGE" dist
+            cp "target/$target/release/${BIN}" "$STAGE/"
+            cp README.md LICENSE "$STAGE/"
+            tar -C "${RUNNER_TEMP}/pkg" -czf "dist/$OUT.tar.gz" "$OUT"
+            ( cd dist && shasum -a 256 "$OUT.tar.gz" > "$OUT.tar.gz.sha256" )
+          done
           ls -l dist
 
       - uses: actions/upload-artifact@v4
         with:
-          name: build-x86_64-unknown-linux-gnu
+          name: build-linux
           path: dist/*
           if-no-files-found: error
 
   build-windows:
-    name: cross-build x86_64-pc-windows-msvc (on linux)
+    name: build · windows x86_64 + arm64 (on linux)
     needs: checks
     if: ${{ github.event.inputs.target == '' || github.event.inputs.target == 'x86_64-pc-windows-msvc' }}
     runs-on: ubuntu-latest
-    env:
-      TARGET: x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-msvc
+          targets: x86_64-pc-windows-msvc,aarch64-pc-windows-msvc
           components: llvm-tools
 
       - name: put rustup's llvm tools on PATH
@@ -126,7 +134,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: panel-host
-          key: ${{ env.TARGET }}-xwin
+          key: windows-both-xwin
 
       - name: install clang + ninja
         run: |
@@ -148,30 +156,35 @@ jobs:
       - name: install cargo-xwin
         run: command -v cargo-xwin >/dev/null || cargo install --locked cargo-xwin
 
-      - name: cargo xwin build --release
-        run: cargo xwin build --release --locked --bin "$BIN" --target "$TARGET"
+      - name: cargo xwin build (x86_64)
+        run: cargo xwin build --release --locked --bin "$BIN" --target x86_64-pc-windows-msvc
+
+      - name: cargo xwin build (arm64)
+        run: cargo xwin build --release --locked --bin "$BIN" --target aarch64-pc-windows-msvc
 
       - name: package
         shell: bash
         run: |
           set -eu
-          OUT="${BIN}-${GITHUB_SHA::7}-${TARGET}"
-          STAGE="${RUNNER_TEMP}/pkg/$OUT"
-          mkdir -p "$STAGE" dist
-          cp "target/${TARGET}/release/${BIN}.exe" "$STAGE/"
-          cp README.md LICENSE "$STAGE/"
-          ( cd "${RUNNER_TEMP}/pkg" && zip -qr "$GITHUB_WORKSPACE/dist/$OUT.zip" "$OUT" )
-          ( cd dist && shasum -a 256 "$OUT.zip" > "$OUT.zip.sha256" )
+          for target in x86_64-pc-windows-msvc aarch64-pc-windows-msvc; do
+            OUT="${BIN}-${GITHUB_SHA::7}-${target}"
+            STAGE="${RUNNER_TEMP}/pkg/$OUT"
+            mkdir -p "$STAGE" dist
+            cp "target/$target/release/${BIN}.exe" "$STAGE/"
+            cp README.md LICENSE "$STAGE/"
+            ( cd "${RUNNER_TEMP}/pkg" && zip -qr "$GITHUB_WORKSPACE/dist/$OUT.zip" "$OUT" )
+            ( cd dist && shasum -a 256 "$OUT.zip" > "$OUT.zip.sha256" )
+          done
           ls -l dist
 
       - uses: actions/upload-artifact@v4
         with:
-          name: build-x86_64-pc-windows-msvc
+          name: build-windows
           path: dist/*
           if-no-files-found: error
 
   build-macos:
-    name: build universal-apple-darwin
+    name: build · macos universal
     needs: checks
     if: ${{ github.event.inputs.target == '' || github.event.inputs.target == 'universal-apple-darwin' }}
     runs-on: macos-latest
@@ -213,6 +226,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: build-universal-apple-darwin
+          name: build-macos
           path: dist/*
           if-no-files-found: error

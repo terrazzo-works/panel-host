@@ -156,26 +156,33 @@ jobs:
 
   # Linux 原生构建：Release 的唯一硬依赖。
   build-linux:
-    name: build · linux x86_64
+    name: build · linux x86_64 + aarch64
     needs: [validate, test]
     runs-on: ubuntu-latest
-    env:
-      TARGET: x86_64-unknown-linux-gnu
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-gnu
+          targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu
+
+      - name: aarch64 cross linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu
 
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: panel-host
-          key: ${{ env.TARGET }}
+          key: linux-both
 
-      - name: cargo build --release
-        shell: bash
-        run: cargo build --release --locked --bin "$BIN" --target "$TARGET"
+      - name: cargo build (x86_64)
+        run: cargo build --release --locked --bin "$BIN" --target x86_64-unknown-linux-gnu
+
+      - name: cargo build (aarch64)
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: cargo build --release --locked --bin "$BIN" --target aarch64-unknown-linux-gnu
 
       - name: package
         shell: bash
@@ -184,13 +191,16 @@ jobs:
           # 阶段目录放在 $RUNNER_TEMP：dist/ 只能有文件。
           # 否则 `gh release create tag dist/*` 会把目录当资产上传，
           # 报 `read dist/<dir>: is a directory`。
-          OUT="${BIN}-${GITHUB_REF_NAME}-${TARGET}"
-          STAGE="${RUNNER_TEMP}/pkg/$OUT"
-          mkdir -p "$STAGE" dist
-          cp "target/${TARGET}/release/${BIN}" "$STAGE/"
-          cp README.md LICENSE "$STAGE/"
-          tar -C "${RUNNER_TEMP}/pkg" -czf "dist/$OUT.tar.gz" "$OUT"
-          ( cd dist && shasum -a 256 "$OUT.tar.gz" > "$OUT.tar.gz.sha256" && shasum -a 256 -c "$OUT.tar.gz.sha256" )
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+            OUT="${BIN}-${GITHUB_REF_NAME}-${target}"
+            STAGE="${RUNNER_TEMP}/pkg/$OUT"
+            mkdir -p "$STAGE" dist
+            cp "target/$target/release/${BIN}" "$STAGE/"
+            cp README.md LICENSE "$STAGE/"
+            tar -C "${RUNNER_TEMP}/pkg" -czf "dist/$OUT.tar.gz" "$OUT"
+            ( cd dist && shasum -a 256 "$OUT.tar.gz" > "$OUT.tar.gz.sha256" )
+          done
+          ( cd dist && shasum -a 256 -c ./*.sha256 )
           ls -l dist
 
       - uses: actions/upload-artifact@v4
@@ -206,17 +216,15 @@ jobs:
   # 主 Release 照常发（Linux 包），Windows 包由 attach 后续补；
   # 失败会以红色 job 的形式直接暴露，而不是让发布卡住或静默缺包。
   build-windows:
-    name: build · windows x86_64 (cross)
+    name: build · windows x86_64 + arm64 (cross)
     needs: [validate, test]
     runs-on: ubuntu-latest
-    env:
-      TARGET: x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-msvc
+          targets: x86_64-pc-windows-msvc,aarch64-pc-windows-msvc
           # cc-rs 会用 llvm-ar 打静态库，而它只在 rustup 的 llvm-tools 里。
           components: llvm-tools
 
@@ -226,7 +234,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: panel-host
-          key: ${{ env.TARGET }}-xwin
+          key: windows-both-xwin
 
       - name: install clang + ninja (msvc sysroot links with clang-cl)
         run: |
@@ -248,21 +256,26 @@ jobs:
       - name: install cargo-xwin
         run: command -v cargo-xwin >/dev/null || cargo install --locked cargo-xwin
 
-      - name: cargo xwin build --release
-        shell: bash
-        run: cargo xwin build --release --locked --bin "$BIN" --target "$TARGET"
+      - name: cargo xwin build (x86_64)
+        run: cargo xwin build --release --locked --bin "$BIN" --target x86_64-pc-windows-msvc
+
+      - name: cargo xwin build (arm64)
+        run: cargo xwin build --release --locked --bin "$BIN" --target aarch64-pc-windows-msvc
 
       - name: package
         shell: bash
         run: |
           set -eu
-          OUT="${BIN}-${GITHUB_REF_NAME}-${TARGET}"
-          STAGE="${RUNNER_TEMP}/pkg/$OUT"
-          mkdir -p "$STAGE" dist
-          cp "target/${TARGET}/release/${BIN}.exe" "$STAGE/"
-          cp README.md LICENSE "$STAGE/"
-          ( cd "${RUNNER_TEMP}/pkg" && zip -qr "$GITHUB_WORKSPACE/dist/$OUT.zip" "$OUT" )
-          ( cd dist && shasum -a 256 "$OUT.zip" > "$OUT.zip.sha256" && shasum -a 256 -c "$OUT.zip.sha256" )
+          for target in x86_64-pc-windows-msvc aarch64-pc-windows-msvc; do
+            OUT="${BIN}-${GITHUB_REF_NAME}-${target}"
+            STAGE="${RUNNER_TEMP}/pkg/$OUT"
+            mkdir -p "$STAGE" dist
+            cp "target/$target/release/${BIN}.exe" "$STAGE/"
+            cp README.md LICENSE "$STAGE/"
+            ( cd "${RUNNER_TEMP}/pkg" && zip -qr "$GITHUB_WORKSPACE/dist/$OUT.zip" "$OUT" )
+            ( cd dist && shasum -a 256 "$OUT.zip" > "$OUT.zip.sha256" )
+          done
+          ( cd dist && shasum -a 256 -c ./*.sha256 )
           ls -l dist
 
       - uses: actions/upload-artifact@v4
@@ -315,13 +328,21 @@ jobs:
               echo "Aggregates every PR and commit in \`$BASELINE..$TAG\`."
             fi
             echo ""
+            # 平台 × 架构矩阵，每格是直链：asset URL 是确定性的
+            #   <server>/<repo>/releases/download/<tag>/<file>
+            # 某个平台构建失败时对应链接会 404，但其他平台不受影响。
+            asset_base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG"
+            dl() { printf '[%s](%s)' "$1" "$asset_base/$2"; }
+
             echo "### 平台产物"
             echo ""
-            echo "| 平台 | 包 |"
-            echo "| --- | --- |"
-            echo "| Linux x86_64 | \`$BIN-$TAG-x86_64-unknown-linux-gnu.tar.gz\` |"
-            echo "| Windows x86_64 | \`$BIN-$TAG-x86_64-pc-windows-msvc.zip\` |"
-            echo "| macOS universal | \`$BIN-$TAG-universal-apple-darwin.tar.gz\` |"
+            echo "| 平台 | x86_64 | arm64 (aarch64) |"
+            echo "| --- | --- | --- |"
+            echo "| Linux | $(dl tar.gz "$BIN-$TAG-x86_64-unknown-linux-gnu.tar.gz") | $(dl tar.gz "$BIN-$TAG-aarch64-unknown-linux-gnu.tar.gz") |"
+            echo "| Windows | $(dl zip "$BIN-$TAG-x86_64-pc-windows-msvc.zip") | $(dl zip "$BIN-$TAG-aarch64-pc-windows-msvc.zip") |"
+            echo "| macOS | $(dl universal "$BIN-$TAG-universal-apple-darwin.tar.gz") | 同上（universal 同时含 arm64 与 x86_64）|"
+            echo ""
+            echo "每个包旁边都有同名 \`.sha256\`。macOS / Windows 产物未签名。"
             echo ""
             cat generated.md
             echo ""

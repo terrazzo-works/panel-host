@@ -128,13 +128,13 @@ TERRAZZO_PLUGIN_DIR=./plugins cargo run   # 否则读 $XDG_DATA_HOME/terrazzo/pl
 
 CI 产物 —— Linux / Windows 在 `ubuntu-latest` 交叉编译，macOS 在 `macos-latest` 真机构建：
 
-| 平台 | 怎么出来的 | target | 包 |
+| 平台 | x86_64 | arm64 (aarch64) | 怎么出来的 |
 | --- | --- | --- | --- |
-| Linux x86_64 | 原生编译（ubuntu） | `x86_64-unknown-linux-gnu` | `.tar.gz` |
-| Windows x86_64 | `cargo xwin`（下载 MSVC CRT/SDK，`clang-cl` 链接） | `x86_64-pc-windows-msvc` | `.zip` |
-| macOS universal | `macos-latest` 真机构建 + `lipo` 合并 | `aarch64-apple-darwin` + `x86_64-apple-darwin` | `.tar.gz` |
+| Linux | `.tar.gz` | `.tar.gz` | x86_64 原生；aarch64 用 `gcc-aarch64-linux-gnu` 交叉链接（ubuntu） |
+| Windows | `.zip` | `.zip` | `cargo xwin` 交叉（MSVC CRT/SDK + `clang-cl`，ubuntu） |
+| macOS | `.tar.gz`（universal） | 同一个包 | `macos-latest` 真机构建 + `lipo` 合并 arm64/x86_64 |
 
-每个包旁边都有 `.sha256`。
+每个包旁边都有 `.sha256`。macOS 的 universal 包同时支持 Apple Silicon 与 Intel。
 
 ### 构建拓扑
 
