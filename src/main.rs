@@ -11,6 +11,7 @@
     windows_subsystem = "windows"
 )]
 
+mod install;
 mod manifest;
 mod panels;
 mod prefs;
@@ -20,7 +21,7 @@ mod scheduler;
 mod settings;
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -35,6 +36,18 @@ use crate::scheduler::Scheduler;
 use crate::settings::{CredentialProvider, CredentialStore};
 
 const TICK: Duration = Duration::from_millis(100);
+
+/// Minimum inner size of the main window; the manual resize clamps to it.
+const MAIN_MIN_SIZE: Size = Size {
+    width: 680.0,
+    height: 440.0,
+};
+
+/// Minimum inner size of a panel window.
+const PANEL_MIN_SIZE: Size = Size {
+    width: 200.0,
+    height: 140.0,
+};
 
 fn main() -> iced::Result {
     tracing_subscriber::fmt()
@@ -91,12 +104,17 @@ pub struct App {
     pub kinds: panels::Kinds,
     /// Which tab of the main window is active.
     pub tab: Tab,
-    /// Whether the "new panel" kind picker is open.
-    pub adding_panel: bool,
-    /// "添加插件" form: open flag, the path being typed, and the last error.
-    pub adding_plugin: bool,
-    pub plugin_path: String,
+    /// 添加插件 dialog: its own window, so the plugin list stays readable.
+    pub install_dialog: Option<window::Id>,
+    /// What the install dialog is pointed at, and the text behind it.
+    pub install_kind: InstallKind,
+    pub install_input: String,
+    pub installing: bool,
     pub install_error: Option<String>,
+    /// 添加面板 dialog: picking a kind is a decision, not a list entry.
+    pub panel_dialog: Option<window::Id>,
+    /// Panels the pointer is inside. The edit affordance only shows up on hover.
+    pub hovered: Vec<window::Id>,
     /// Plugin index awaiting a second click before it is deleted from disk.
     pub uninstalling: Option<usize>,
     /// Rotation cursor per panel.
@@ -111,6 +129,47 @@ pub struct App {
     /// A window move in flight, tracked by hand on platforms whose native move
     /// loop ignores decoration-less windows.
     drag: Option<WindowDrag>,
+    /// A window resize in flight, for the same reason.
+    resize: Option<WindowResize>,
+}
+
+/// Where the install dialog gets a plugin from: the three things a user can
+/// actually have in hand — a link, a folder, or an archive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallKind {
+    Url,
+    Directory,
+    Archive,
+}
+
+impl InstallKind {
+    pub const ALL: [Self; 3] = [Self::Url, Self::Directory, Self::Archive];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Url => "链接",
+            Self::Directory => "目录",
+            Self::Archive => "压缩包",
+        }
+    }
+
+    /// Only the on-disk kinds can be filled in with a file picker.
+    pub fn pickable(self) -> bool {
+        !matches!(self, Self::Url)
+    }
+}
+
+/// Incremental window resize.
+///
+/// Same reasoning as [`WindowDrag`]: a decoration-less window has no border for
+/// the OS to grab on Windows, so the delta of each cursor sample is applied to
+/// the size measured when the drag started.
+struct WindowResize {
+    window: window::Id,
+    direction: Direction,
+    cursor: Option<Point>,
+    size: Option<Size>,
+    min: Size,
 }
 
 /// Incremental window move.
@@ -156,9 +215,12 @@ pub enum Message {
     OpacityChanged(window::Id, f32),
     ToggleMount(usize),
     TogglePanelPlugin(usize, String),
-    StartAddPanel,
-    CancelAddPanel,
+    /// Open / close the 添加面板 dialog window.
+    OpenPanelDialog,
+    ClosePanelDialog,
     CreatePanel(String),
+    /// Pointer entered or left a panel window (drives the hover-only edit button).
+    PanelHover(window::Id, bool),
     SetPanelKind(usize, String),
     /// Stacking order of a panel: 最上层 / 最下层.
     SetPanelLayer(usize, PanelLayer),
@@ -166,11 +228,17 @@ pub enum Message {
     TogglePlugin(usize),
     /// Switch the main window between the plugin and panel tabs.
     SetTab(Tab),
-    /// "添加插件" form.
-    StartAddPlugin,
-    CancelAddPlugin,
-    PluginPathChanged(String),
-    InstallPlugin,
+    /// Open / close the 添加插件 dialog window.
+    OpenInstallDialog,
+    CloseInstallDialog,
+    /// Which source the dialog is filling in.
+    InstallKindPicked(InstallKind),
+    InstallInputChanged(String),
+    /// Ask the desktop for a folder / archive (runs off the UI thread).
+    PickInstallPath,
+    PickedInstallPath(Option<PathBuf>),
+    StartInstall,
+    InstallFinished(Result<String, String>),
     /// First click arms, second click deletes the plugin directory.
     UninstallPlugin(usize),
     CancelUninstall,
@@ -202,7 +270,9 @@ pub enum Message {
     CursorAt(Point),
     /// The compositor reported a window position (start of a manual move).
     DragOrigin(Option<Point>),
-    /// The left button came up: the manual move is over.
+    /// The compositor reported a window size (start of a manual resize).
+    ResizeOrigin(Size),
+    /// The left button came up: the manual move / resize is over.
     DragEnded,
     Quit,
     CloseRequested(window::Id),
@@ -274,10 +344,6 @@ impl App {
             panels: panel_config,
             kinds: panels::Kinds::builtin(),
             tab: Tab::Panels,
-            adding_panel: false,
-            adding_plugin: false,
-            plugin_path: String::new(),
-            install_error: None,
             uninstalling: None,
             cursors,
             next_rotation,
@@ -287,6 +353,14 @@ impl App {
             inbox: Arc::new(Mutex::new(Vec::new())),
             prefs: prefs::load(),
             drag: None,
+            resize: None,
+            install_dialog: None,
+            install_kind: InstallKind::Url,
+            install_input: String::new(),
+            installing: false,
+            install_error: None,
+            panel_dialog: None,
+            hovered: Vec::new(),
         };
         app.pump(now);
 
@@ -363,7 +437,9 @@ impl App {
                 Task::none()
             }
             Message::DragPanel(window) => self.begin_drag(window),
-            Message::ResizePanel(window, direction) => window::drag_resize(window, direction),
+            Message::ResizePanel(window, direction) => {
+                self.begin_resize(window, direction, PANEL_MIN_SIZE)
+            }
             Message::OpacityChanged(window, opacity) => {
                 if let Some(index) = self.panel_for_window(window) {
                     if let Some(panel) = self.panels.panels.get_mut(index) {
@@ -396,45 +472,90 @@ impl App {
                 self.tab = tab;
                 Task::none()
             }
-            Message::StartAddPlugin => {
-                self.adding_plugin = true;
+            Message::OpenInstallDialog => self.open_install_dialog(),
+            Message::CloseInstallDialog => {
+                let dialog = self.install_dialog.take();
+                self.installing = false;
+                match dialog {
+                    Some(window) => close_window(window),
+                    None => Task::none(),
+                }
+            }
+            Message::InstallKindPicked(kind) => {
+                self.install_kind = kind;
+                self.install_input.clear();
                 self.install_error = None;
                 Task::none()
             }
-            Message::CancelAddPlugin => {
-                self.adding_plugin = false;
-                self.plugin_path.clear();
-                self.install_error = None;
+            Message::InstallInputChanged(value) => {
+                self.install_input = value;
                 Task::none()
             }
-            Message::PluginPathChanged(value) => {
-                self.plugin_path = value;
+            Message::PickInstallPath => self.pick_install_path(),
+            Message::PickedInstallPath(path) => {
+                if let Some(path) = path {
+                    self.install_input = path.display().to_string();
+                    self.install_error = None;
+                }
                 Task::none()
             }
-            Message::InstallPlugin => self.install_plugin(),
+            Message::StartInstall => self.start_install(),
+            Message::InstallFinished(outcome) => {
+                self.installing = false;
+                match outcome {
+                    Ok(id) => {
+                        info!(plugin = id, "plugin installed");
+                        self.install_input.clear();
+                        self.install_error = None;
+                        let dialog = self.install_dialog.take();
+                        self.rescan_plugins();
+                        dialog.map_or_else(Task::none, close_window)
+                    }
+                    Err(err) => {
+                        warn!(%err, "plugin install failed");
+                        self.install_error = Some(err);
+                        Task::none()
+                    }
+                }
+            }
             Message::UninstallPlugin(index) => self.uninstall_plugin(index),
             Message::CancelUninstall => {
                 self.uninstalling = None;
                 Task::none()
             }
-            Message::StartAddPanel => {
-                self.adding_panel = true;
-                Task::none()
+            Message::OpenPanelDialog => self.open_panel_dialog(),
+            Message::ClosePanelDialog => {
+                let dialog = self.panel_dialog.take();
+                match dialog {
+                    Some(window) => close_window(window),
+                    None => Task::none(),
+                }
             }
-            Message::CancelAddPanel => {
-                self.adding_panel = false;
+            Message::PanelHover(window, inside) => {
+                let known = self.hovered.contains(&window);
+                match (inside, known) {
+                    (true, false) => self.hovered.push(window),
+                    (false, true) => self.hovered.retain(|id| *id != window),
+                    _ => {}
+                }
                 Task::none()
             }
             Message::CreatePanel(kind) => {
                 let name = format!("面板 {}", self.panels.panels.len() + 1);
                 self.panels.create(&kind, name);
                 self.cursors.push(0);
-                self.adding_panel = false;
                 self.persist_panels();
+
+                // The dialog was only there to pick a kind.
+                let dialog = self.panel_dialog.take();
 
                 // A panel you just created is meant to be seen.
                 let index = self.panels.panels.len() - 1;
-                self.mount_panel(index)
+                let tasks = [
+                    dialog.map_or_else(Task::none, close_window),
+                    self.mount_panel(index),
+                ];
+                Task::batch(tasks)
             }
             Message::SetPanelKind(index, kind) => {
                 if let Some(panel) = self.panels.panels.get_mut(index) {
@@ -514,7 +635,16 @@ impl App {
             }
             Message::Quit => exit(),
             Message::DragMain(window) => self.begin_drag(window),
-            Message::ResizeMain(window, direction) => window::drag_resize(window, direction),
+            Message::ResizeMain(window, direction) => {
+                self.begin_resize(window, direction, MAIN_MIN_SIZE)
+            }
+            Message::ResizeOrigin(size) => {
+                if let Some(resize) = self.resize.as_mut() {
+                    resize.size = Some(size);
+                    resize.cursor = None;
+                }
+                Task::none()
+            }
             Message::DragOrigin(position) => {
                 if let Some(drag) = self.drag.as_mut() {
                     drag.origin = position;
@@ -525,9 +655,10 @@ impl App {
                 }
                 Task::none()
             }
-            Message::CursorAt(position) => self.drag_cursor(position),
+            Message::CursorAt(position) => self.pointer_moved(position),
             Message::DragEnded => {
                 self.drag = None;
+                self.resize = None;
                 Task::none()
             }
             Message::CloseRequested(window) => {
@@ -549,12 +680,24 @@ impl App {
                     return close_window(window);
                 }
 
+                if Some(window) == self.install_dialog {
+                    self.install_dialog = None;
+                    self.installing = false;
+                    return close_window(window);
+                }
+
+                if Some(window) == self.panel_dialog {
+                    self.panel_dialog = None;
+                    return close_window(window);
+                }
+
                 if let Some(index) = self.panel_for_window(window) {
                     if let Some(panel) = self.panels.panels.get_mut(index) {
                         panel.mounted = false;
                     }
                     self.mounted.retain(|(_, id)| *id != window);
                     self.editing.retain(|id| *id != window);
+                    self.hovered.retain(|id| *id != window);
                     self.persist_panels();
                     info!(?window, "panel window closed");
                 }
@@ -851,6 +994,68 @@ impl App {
         window::move_to(drag.window, target)
     }
 
+    /// Starts resizing `window` from one of its handles.
+    fn begin_resize(
+        &mut self,
+        window: window::Id,
+        direction: Direction,
+        min: Size,
+    ) -> Task<Message> {
+        if !cfg!(windows) {
+            return window::drag_resize(window, direction);
+        }
+
+        self.drag = None;
+        self.resize = Some(WindowResize {
+            window,
+            direction,
+            cursor: None,
+            size: None,
+            min,
+        });
+        window::size(window).map(Message::ResizeOrigin)
+    }
+
+    /// One pointer sample: a move, a resize, or nothing.
+    fn pointer_moved(&mut self, position: Point) -> Task<Message> {
+        if self.drag.is_some() {
+            return self.drag_cursor(position);
+        }
+        self.resize_cursor(position)
+    }
+
+    /// One cursor sample of a manual resize: apply the delta to the size measured
+    /// when the drag started, clamped to the window's minimum.
+    fn resize_cursor(&mut self, position: Point) -> Task<Message> {
+        let Some(resize) = self.resize.as_mut() else {
+            return Task::none();
+        };
+        let Some(previous) = resize.cursor.replace(position) else {
+            return Task::none();
+        };
+        let Some(size) = resize.size else {
+            return Task::none();
+        };
+
+        let delta = position - previous;
+        let mut next = size;
+        if matches!(
+            resize.direction,
+            Direction::East | Direction::NorthEast | Direction::SouthEast
+        ) {
+            next.width = (size.width + delta.x).max(resize.min.width);
+        }
+        if matches!(
+            resize.direction,
+            Direction::South | Direction::SouthEast | Direction::SouthWest
+        ) {
+            next.height = (size.height + delta.y).max(resize.min.height);
+        }
+
+        resize.size = Some(next);
+        window::resize(resize.window, next)
+    }
+
     /// Hides or re-shows every mounted panel without changing `mounted`.
     ///
     /// Re-showing also clears the minimized flag: a window that was minimized by
@@ -883,28 +1088,109 @@ impl App {
     }
 
     /// Installs the plugin directory typed into the "添加插件" form, then rescans.
-    fn install_plugin(&mut self) -> Task<Message> {
-        let path = self.plugin_path.trim().to_owned();
-        if path.is_empty() {
-            self.install_error = Some("先填一个包含 plugin.json 的目录".to_owned());
+    /// Opens the 添加插件 dialog as its own window.
+    fn open_install_dialog(&mut self) -> Task<Message> {
+        if let Some(window) = self.install_dialog {
+            return window::gain_focus(window);
+        }
+
+        let settings = window::Settings {
+            size: Size::new(600.0, 460.0),
+            min_size: Some(Size::new(480.0, 380.0)),
+            decorations: true,
+            transparent: true,
+            resizable: true,
+            level: Level::Normal,
+            exit_on_close_request: false,
+            ..window::Settings::default()
+        };
+        let (id, open) = window::open(settings);
+        self.install_dialog = Some(id);
+        self.install_error = None;
+        info!(?id, "install dialog opened");
+
+        open.map(|_| Message::Tick)
+    }
+
+    /// Opens the 添加面板 dialog: picking a kind is a small decision, so it gets
+    /// a small window instead of a block of buttons in the panel list.
+    fn open_panel_dialog(&mut self) -> Task<Message> {
+        if let Some(window) = self.panel_dialog {
+            return window::gain_focus(window);
+        }
+
+        let settings = window::Settings {
+            size: Size::new(440.0, 340.0),
+            min_size: Some(Size::new(360.0, 260.0)),
+            decorations: true,
+            transparent: true,
+            resizable: true,
+            level: Level::Normal,
+            exit_on_close_request: false,
+            ..window::Settings::default()
+        };
+        let (id, open) = window::open(settings);
+        self.panel_dialog = Some(id);
+        info!(?id, "panel dialog opened");
+
+        open.map(|_| Message::Tick)
+    }
+
+    /// Asks the desktop for a folder or an archive. The dialog is a blocking
+    /// native call, so it runs on a worker thread.
+    fn pick_install_path(&mut self) -> Task<Message> {
+        let kind = self.install_kind;
+
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || match kind {
+                    InstallKind::Directory => rfd::FileDialog::new()
+                        .set_title("选择插件目录（含 plugin.json）")
+                        .pick_folder(),
+                    _ => rfd::FileDialog::new()
+                        .set_title("选择插件压缩包")
+                        .add_filter("压缩包", &["zip", "tar.gz", "tgz", "tar"])
+                        .pick_file(),
+                })
+                .await
+                .unwrap_or(None)
+            },
+            Message::PickedInstallPath,
+        )
+    }
+
+    /// Kicks off the install off the UI thread: downloading and unpacking are
+    /// both slow and both can fail, and neither may freeze the window.
+    fn start_install(&mut self) -> Task<Message> {
+        let input = self.install_input.trim().to_owned();
+        if input.is_empty() {
+            self.install_error = Some(match self.install_kind {
+                InstallKind::Url => "先粘贴一个 http(s) 下载地址".to_owned(),
+                InstallKind::Directory => "先选择插件目录".to_owned(),
+                InstallKind::Archive => "先选择插件压缩包".to_owned(),
+            });
             return Task::none();
         }
 
+        let source = match self.install_kind {
+            InstallKind::Url => install::Source::Url(input),
+            InstallKind::Directory => install::Source::Directory(PathBuf::from(input)),
+            InstallKind::Archive => install::Source::Archive(PathBuf::from(input)),
+        };
         let root = manifest::default_plugin_root();
-        match manifest::install_dir(Path::new(&path), &root) {
-            Ok(id) => {
-                info!(plugin = id, root = %root.display(), "plugin installed");
-                self.adding_plugin = false;
-                self.plugin_path.clear();
-                self.install_error = None;
-                self.rescan_plugins();
-            }
-            Err(err) => {
-                warn!(%err, path, "plugin install failed");
-                self.install_error = Some(format!("{err:#}"));
-            }
-        }
-        Task::none()
+        self.installing = true;
+        self.install_error = None;
+        info!(source = %source.describe(), "installing plugin");
+
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || install::install(&source, &root))
+                    .await
+                    .map_err(|err| format!("安装线程异常：{err}"))?
+                    .map_err(|err| format!("{err:#}"))
+            },
+            Message::InstallFinished,
+        )
     }
 
     /// Two-step uninstall: the first message arms, the second deletes.

@@ -83,6 +83,10 @@ pub fn view(app: &App, window: window::Id) -> Element<'_, Message> {
         main_view(app)
     } else if Some(window) == app.settings {
         settings_window(app)
+    } else if Some(window) == app.install_dialog {
+        install_dialog_view(app)
+    } else if Some(window) == app.panel_dialog {
+        panel_dialog_view(app)
     } else if let Some(index) = app.panel_for_window(window) {
         panel_window(app, index, window)
     } else {
@@ -193,33 +197,22 @@ fn tab_bar(app: &App) -> Element<'_, Message> {
 /// Plugin tab: manage installed plugins (enable/disable, settings, uninstall)
 /// and install a new one from a directory path.
 fn plugin_tab(app: &App) -> Element<'_, Message> {
-    let mut col = column![]
-        .spacing(10)
-        .width(Length::Fill)
-        .height(Length::Fill);
-
-    if app.adding_plugin {
-        col = col.push(add_plugin_form(app));
-    }
-
-    if let Some(error) = &app.install_error {
-        col = col.push(text(error.clone()).size(10).style(danger_text));
-    }
-
-    col = col.push(scrollable(plugin_list(app)).height(Length::Fill));
-    col = col.push(
+    column![
+        scrollable(plugin_list(app)).height(Length::Fill),
         row![
             button(text("添加插件").size(12))
-                .on_press(Message::StartAddPlugin)
+                .on_press(Message::OpenInstallDialog)
                 .padding([4, 12]),
             button(text("全部刷新").size(12))
                 .on_press(Message::Refresh)
                 .padding([4, 12]),
         ]
         .spacing(8),
-    );
-
-    col.into()
+    ]
+    .spacing(10)
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
 }
 
 /// Panel tab: the desktop surfaces and their batch actions.
@@ -228,7 +221,7 @@ fn panel_tab(app: &App) -> Element<'_, Message> {
         scrollable(panel_list(app)).height(Length::Fill),
         row![
             button(text("添加面板").size(12))
-                .on_press(Message::StartAddPanel)
+                .on_press(Message::OpenPanelDialog)
                 .padding([4, 12]),
             button(text("隐藏面板").size(12))
                 .on_press(Message::SetPanelsHidden(true))
@@ -250,36 +243,118 @@ fn panel_tab(app: &App) -> Element<'_, Message> {
 
 /// "添加插件" form: a path to a directory that already contains `plugin.json`
 /// and its component. Installing copies it into the plugin root.
-fn add_plugin_form(app: &App) -> Element<'_, Message> {
-    container(
-        column![
-            text("添加插件").size(12),
-            row![
-                text_input("插件目录，例如 /home/me/gotify-inbox", &app.plugin_path)
-                    .on_input(Message::PluginPathChanged)
-                    .on_submit(Message::InstallPlugin)
-                    .padding(6)
-                    .width(Length::Fill),
-                button(text("安装").size(12))
-                    .on_press(Message::InstallPlugin)
-                    .padding([4, 12]),
-                button(text("取消").size(12))
-                    .on_press(Message::CancelAddPlugin)
-                    .padding([4, 12]),
-            ]
-            .spacing(8)
-            .align_y(iced::Alignment::Center),
-            text("目录里要有 plugin.json 和它声明的 .wasm；安装 = 复制到 <数据目录>/terrazzo/plugins/<plugin-id>")
-                .size(10)
-                .style(muted_text),
+/// 添加插件 dialog: the three ways a plugin actually arrives — a link, a folder,
+/// or an archive. All three are read on a worker thread.
+fn install_dialog_view(app: &App) -> Element<'_, Message> {
+    let mut kinds = row![].spacing(6);
+    for kind in crate::InstallKind::ALL {
+        kinds = kinds.push(
+            button(text(kind.label()).size(12))
+                .on_press(Message::InstallKindPicked(kind))
+                .padding([5, 14])
+                .style(
+                    move |theme: &Theme, status| match app.install_kind == kind {
+                        true => button::primary(theme, status),
+                        false => button::text(theme, status),
+                    },
+                ),
+        );
+    }
+
+    let placeholder = match app.install_kind {
+        crate::InstallKind::Url => "https://example.com/gotify-inbox-0.1.0.zip",
+        crate::InstallKind::Directory => "插件目录，例如 /home/me/gotify-inbox",
+        crate::InstallKind::Archive => "压缩包路径，例如 /home/me/gotify-inbox.zip",
+    };
+
+    let mut source = row![text_input(placeholder, &app.install_input)
+        .on_input(Message::InstallInputChanged)
+        .on_submit(Message::StartInstall)
+        .padding(6)
+        .width(Length::Fill),]
+    .spacing(8)
+    .align_y(iced::Alignment::Center);
+
+    if app.install_kind.pickable() {
+        source = source.push(
+            button(text("选择…").size(12))
+                .on_press(Message::PickInstallPath)
+                .padding([4, 12]),
+        );
+    }
+
+    let install_label = if app.installing {
+        "安装中…"
+    } else {
+        "安装"
+    };
+    let mut install_button = button(text(install_label).size(12)).padding([4, 14]);
+    if !app.installing {
+        install_button = install_button.on_press(Message::StartInstall);
+    }
+
+    let mut form = column![
+        text("添加插件").size(16),
+        hint("三种来源任选：http(s) 链接、已解开的目录，或 .zip / .tar.gz 压缩包。"),
+        kinds,
+        source,
+        row![
+            install_button,
+            button(text("关闭").size(12))
+                .on_press(Message::CloseInstallDialog)
+                .padding([4, 12]),
         ]
-        .spacing(6)
-        .width(Length::Fill),
-    )
-    .padding(8)
-    .width(Length::Fill)
-    .style(card_style)
-    .into()
+        .spacing(8),
+    ]
+    .spacing(10);
+
+    if let Some(error) = &app.install_error {
+        form = form.push(text(error.clone()).size(11).style(danger_text));
+    }
+
+    form = form.push(hint(
+        "压缩包里要有 plugin.json 和它声明的 .wasm（根目录或单层子目录均可）。安装 = 复制到 \
+         <数据目录>/terrazzo/plugins/<plugin-id>；manifest 与组件都在写入前校验。",
+    ));
+
+    popup_card(form.width(Length::Fill).into())
+}
+
+/// 添加面板 dialog: pick a kind. The list comes from the `PanelKind` registry, so
+/// a new kind shows up here without touching this file.
+fn panel_dialog_view(app: &App) -> Element<'_, Message> {
+    let mut list = column![
+        text("添加面板").size(16),
+        hint("选一个类型；类型来自 panels::Kinds 注册表，新增类型不需要改渲染层。"),
+    ]
+    .spacing(10);
+
+    for kind in app.kinds.all() {
+        list = list.push(
+            container(
+                row![
+                    button(text(format!("+ {}", kind.label())).size(12))
+                        .on_press(Message::CreatePanel(kind.id().to_owned()))
+                        .padding([4, 12]),
+                    text(kind.description()).size(11).style(muted_text),
+                ]
+                .spacing(10)
+                .align_y(iced::Alignment::Center),
+            )
+            .padding(8)
+            .width(Length::Fill)
+            .style(card_style),
+        );
+    }
+
+    list = list.push(
+        row![button(text("关闭").size(12))
+            .on_press(Message::ClosePanelDialog)
+            .padding([4, 12])]
+        .spacing(8),
+    );
+
+    popup_card(list.width(Length::Fill).into())
 }
 
 /// 设置 tab: host-level preferences belong to the process, not to any plugin, so
@@ -462,11 +537,7 @@ fn plugin_list(app: &App) -> Element<'_, Message> {
 fn panel_list(app: &App) -> Element<'_, Message> {
     let mut list = column![].spacing(8).width(Length::Fill);
 
-    if app.adding_panel {
-        list = list.push(kind_picker(app));
-    }
-
-    if app.panels.panels.is_empty() && !app.adding_panel {
+    if app.panels.panels.is_empty() {
         list = list.push(hint(
             "还没有面板 · 面板就是挂到桌面上的插件，点下面的「添加面板」选一个类型",
         ));
@@ -530,43 +601,6 @@ fn panel_list(app: &App) -> Element<'_, Message> {
     }
 
     list.into()
-}
-
-/// Step 2 of creating a panel: pick its type. The options come from the
-/// registry, so a new `PanelKind` shows up here without touching this file.
-fn kind_picker(app: &App) -> Element<'_, Message> {
-    let mut picker = column![
-        text("新建面板 · 选择类型").size(12),
-        text("类型来自 panels::Kinds 注册表；新增类型不需要改渲染层。")
-            .size(10)
-            .style(muted_text),
-    ]
-    .spacing(6);
-
-    for kind in app.kinds.all() {
-        picker = picker.push(
-            row![
-                button(text(format!("+ {}", kind.label())).size(11))
-                    .on_press(Message::CreatePanel(kind.id().to_owned()))
-                    .padding([3, 10]),
-                text(kind.description()).size(10).style(muted_text),
-            ]
-            .spacing(8)
-            .align_y(iced::Alignment::Center),
-        );
-    }
-
-    picker = picker.push(
-        button(text("取消").size(11))
-            .on_press(Message::CancelAddPanel)
-            .padding([3, 10]),
-    );
-
-    container(picker)
-        .padding(8)
-        .width(Length::Fill)
-        .style(card_style)
-        .into()
 }
 
 /// Stacking order of a panel: 最上层 keeps it above other windows, 最下层 sinks
@@ -641,9 +675,7 @@ fn panel_window(app: &App, index: usize, window: window::Id) -> Element<'_, Mess
         .width(Length::Fill);
 
     if editing {
-        content = content
-            .push(edit_bar(window))
-            .push(edit_controls(panel, window));
+        content = content.push(edit_controls(panel, window));
     }
 
     let content = content
@@ -654,7 +686,7 @@ fn panel_window(app: &App, index: usize, window: window::Id) -> Element<'_, Mess
 
     let alpha = panel.opacity;
 
-    container(content)
+    let surface: Element<'_, Message> = container(content)
         .padding(14)
         .width(Length::Fill)
         .height(Length::Fill)
@@ -673,6 +705,13 @@ fn panel_window(app: &App, index: usize, window: window::Id) -> Element<'_, Mess
             text_color: Some(ink(theme).text),
             ..container::Style::default()
         })
+        .into();
+
+    // Hover tracking lives on the surface: the edit affordance only shows up
+    // while the pointer is inside the window, so a desktop panel stays clean.
+    mouse_area(surface)
+        .on_enter(Message::PanelHover(window, true))
+        .on_exit(Message::PanelHover(window, false))
         .into()
 }
 
@@ -885,35 +924,41 @@ fn panel_header(
         .map(|panel| panel.name.clone())
         .unwrap_or_default();
 
-    // A panel only carries the two actions that belong to the surface itself:
+    // The edit button is an affordance, not furniture: it appears on hover (and
+    // stays put while editing) so a panel on the desktop looks like a widget and
+    // not like a toolbar.
+    let show_edit = editing || app.hovered.contains(&window);
+
+    // A panel only carries the actions that belong to the surface itself:
     // refresh its data and enter edit mode. Mounting stays in the main window —
     // the panel is opened by it, so it does not close or minimize itself.
-    row![
+    let mut bar = row![
         text(title).size(15),
         container("").width(Length::Fill),
         button(text("↻").size(13))
             .on_press(Message::Refresh)
             .padding(4),
-        button(text(if editing { "✓" } else { "✥" }).size(13))
-            .on_press(Message::ToggleEdit(window))
-            .padding(4),
     ]
     .spacing(6)
-    .align_y(iced::Alignment::Center)
-    .into()
-}
+    .align_y(iced::Alignment::Center);
 
-/// Edit mode: the panel is decoration-less, so the window can only be moved or
-/// resized through explicit `window::drag` / `window::drag_resize` calls.
-fn edit_bar(window: window::Id) -> Element<'static, Message> {
-    mouse_area(
-        container(text("✥ 按住拖动窗口").size(11).style(muted_text))
-            .width(Length::Fill)
-            .center_x(Length::Fill)
-            .padding([4, 6]),
-    )
-    .on_press(Message::DragPanel(window))
-    .into()
+    if show_edit {
+        bar = bar.push(
+            button(text(if editing { "✓" } else { "✥" }).size(13))
+                .on_press(Message::ToggleEdit(window))
+                .padding(4),
+        );
+    }
+
+    // In edit mode the title bar is the drag handle — a separate "hold to drag"
+    // strip was both ugly and a second thing to hit.
+    match editing {
+        true => mouse_area(bar)
+            .on_press(Message::DragPanel(window))
+            .interaction(iced::mouse::Interaction::Grab)
+            .into(),
+        false => bar.into(),
+    }
 }
 
 fn edit_controls(panel: &PanelSpec, window: window::Id) -> Element<'_, Message> {
