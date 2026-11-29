@@ -165,12 +165,17 @@ jobs:
         shell: bash
         run: |
           set -eu
+          # 阶段目录放在 $RUNNER_TEMP：dist/ 只能有文件。
+          # 否则 `gh release create tag dist/*` 会把目录当资产上传，
+          # 报 `read dist/<dir>: is a directory`。
           OUT="${BIN}-${GITHUB_REF_NAME}-${TARGET}"
-          mkdir -p "dist/$OUT"
-          cp "target/${TARGET}/release/${BIN}" "dist/$OUT/"
-          cp README.md LICENSE "dist/$OUT/"
-          tar -C dist -czf "dist/$OUT.tar.gz" "$OUT"
-          ( cd dist && shasum -a 256 "$OUT.tar.gz" > "$OUT.tar.gz.sha256" )
+          STAGE="${RUNNER_TEMP}/pkg/$OUT"
+          mkdir -p "$STAGE" dist
+          cp "target/${TARGET}/release/${BIN}" "$STAGE/"
+          cp README.md LICENSE "$STAGE/"
+          tar -C "${RUNNER_TEMP}/pkg" -czf "dist/$OUT.tar.gz" "$OUT"
+          ( cd dist && shasum -a 256 "$OUT.tar.gz" > "$OUT.tar.gz.sha256" && shasum -a 256 -c "$OUT.tar.gz.sha256" )
+          ls -l dist
 
       - uses: actions/upload-artifact@v4
         with:
@@ -196,6 +201,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
+          # cc-rs 会用 llvm-ar 打静态库，而它只在 rustup 的 llvm-tools 里。
+          components: llvm-tools
+
+      - name: put rustup's llvm tools on PATH
+        run: echo "$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin" >> "$GITHUB_PATH"
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -218,13 +228,13 @@ jobs:
         run: |
           set -eu
           OUT="${BIN}-${GITHUB_REF_NAME}-${TARGET}"
-          mkdir -p "dist/$OUT"
-          cp "target/${TARGET}/release/${BIN}.exe" "dist/$OUT/"
-          cp README.md LICENSE "dist/$OUT/"
-          cd dist
-          zip -qr "$OUT.zip" "$OUT"
-          shasum -a 256 "$OUT.zip" > "$OUT.zip.sha256"
-          shasum -a 256 -c "$OUT.zip.sha256"
+          STAGE="${RUNNER_TEMP}/pkg/$OUT"
+          mkdir -p "$STAGE" dist
+          cp "target/${TARGET}/release/${BIN}.exe" "$STAGE/"
+          cp README.md LICENSE "$STAGE/"
+          ( cd "${RUNNER_TEMP}/pkg" && zip -qr "$GITHUB_WORKSPACE/dist/$OUT.zip" "$OUT" )
+          ( cd dist && shasum -a 256 "$OUT.zip" > "$OUT.zip.sha256" && shasum -a 256 -c "$OUT.zip.sha256" )
+          ls -l dist
 
       - uses: actions/upload-artifact@v4
         with:
