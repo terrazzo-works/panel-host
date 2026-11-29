@@ -7,7 +7,7 @@
 use std::time::{Duration, Instant};
 
 use crate::manifest::{LoadedPlugin, Trigger};
-use crate::runtime::{DisplayBlock, PluginFault};
+use crate::runtime::{PluginFault, Ui};
 
 /// Base delay used by the exponential backoff after a fault.
 const BACKOFF_BASE: Duration = Duration::from_secs(1);
@@ -44,7 +44,8 @@ pub struct PluginSlot {
     /// never scheduled and hold no rendered output.
     pub enabled: bool,
     pub state: PluginState,
-    pub blocks: Vec<DisplayBlock>,
+    /// Latest rendered UI tree; `None` until the first successful call.
+    pub ui: Option<Ui>,
     pub error: Option<String>,
     pub failures: u32,
     pub last_run: Option<Instant>,
@@ -59,7 +60,7 @@ impl PluginSlot {
             plugin,
             enabled: true,
             state: PluginState::Unloaded,
-            blocks: Vec::new(),
+            ui: None,
             error: None,
             failures: 0,
             last_run: None,
@@ -145,7 +146,7 @@ impl Scheduler {
         } else {
             slot.state = PluginState::Idle;
             slot.next_due = None;
-            slot.blocks.clear();
+            slot.ui = None;
         }
     }
 
@@ -171,12 +172,7 @@ impl Scheduler {
         }
     }
 
-    pub fn complete(
-        &mut self,
-        index: usize,
-        outcome: Result<Vec<DisplayBlock>, PluginFault>,
-        now: Instant,
-    ) {
+    pub fn complete(&mut self, index: usize, outcome: Result<Ui, PluginFault>, now: Instant) {
         let Some(slot) = self.slots.get_mut(index) else {
             return;
         };
@@ -184,8 +180,8 @@ impl Scheduler {
         slot.last_run = Some(now);
 
         match outcome {
-            Ok(blocks) => {
-                slot.blocks = blocks;
+            Ok(ui) => {
+                slot.ui = Some(ui);
                 slot.error = None;
                 slot.failures = 0;
                 slot.state = PluginState::Idle;
@@ -241,6 +237,26 @@ mod tests {
         )
     }
 
+    /// A one-node tree: `text(value)` as the root.
+    fn text_ui(value: &str) -> Ui {
+        Ui {
+            root: 0,
+            nodes: vec![crate::runtime::Node::Text(value.to_owned())],
+        }
+    }
+
+    /// A tree with nothing to show (root points at the only node: an empty column).
+    fn empty_ui() -> Ui {
+        Ui {
+            root: 0,
+            nodes: vec![crate::runtime::Node::Column(crate::runtime::Layout {
+                children: Vec::new(),
+                gap: 0,
+                align: crate::runtime::Align::Start,
+            })],
+        }
+    }
+
     fn scheduler(slots: Vec<PluginSlot>) -> Scheduler {
         Scheduler { slots }
     }
@@ -257,7 +273,7 @@ mod tests {
             "running plugins are not scheduled again"
         );
 
-        s.complete(0, Ok(vec![DisplayBlock::Text("hi".into())]), now);
+        s.complete(0, Ok(text_ui("hi")), now);
         assert_eq!(s.get(0).unwrap().state, PluginState::Idle);
         assert!(s.due(now + Duration::from_secs(5)).is_empty());
         assert_eq!(s.due(now + Duration::from_secs(11)), vec![0]);
@@ -302,7 +318,7 @@ mod tests {
         );
         assert_eq!(s.get(0).unwrap().failures, 2);
 
-        s.complete(0, Ok(Vec::new()), now);
+        s.complete(0, Ok(empty_ui()), now);
         assert_eq!(s.get(0).unwrap().failures, 0);
         assert_eq!(s.get(0).unwrap().state, PluginState::Idle);
     }
@@ -312,7 +328,7 @@ mod tests {
         let now = Instant::now();
         let mut s = scheduler(vec![slot(0, Trigger::OnVisible)]);
         s.due(now);
-        s.complete(0, Ok(Vec::new()), now);
+        s.complete(0, Ok(empty_ui()), now);
 
         assert!(s.due(now + Duration::from_secs(3600)).is_empty());
         s.on_visible(now + Duration::from_secs(3601));
@@ -324,15 +340,12 @@ mod tests {
         let now = Instant::now();
         let mut s = scheduler(vec![slot(0, Trigger::Interval { seconds: 1 })]);
         s.due(now);
-        s.complete(0, Ok(vec![DisplayBlock::Text("first".into())]), now);
+        s.complete(0, Ok(text_ui("first")), now);
 
         s.set_enabled(0, false, now);
         let disabled = s.get(0).unwrap();
         assert!(!disabled.enabled);
-        assert!(
-            disabled.blocks.is_empty(),
-            "disabling clears rendered output"
-        );
+        assert!(disabled.ui.is_none(), "disabling clears rendered output");
         assert!(s.due(now + Duration::from_secs(600)).is_empty());
         s.force_all(now + Duration::from_secs(601));
         assert!(

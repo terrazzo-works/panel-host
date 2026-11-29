@@ -31,7 +31,7 @@ pub mod bindings {
 }
 
 pub use bindings::terrazzo_works::plugin::types::{
-    BadgeStatus, ConfigEntry, DisplayBlock, Header, HttpError, HttpStatusError,
+    Align, BadgeStatus, ConfigEntry, Header, HttpError, HttpStatusError, Layout, Node, Ui,
 };
 
 /// Epoch granularity. A timeout of `t` ms becomes `ceil(t / EPOCH_TICK)` epochs.
@@ -283,13 +283,13 @@ impl Runtime {
         })
     }
 
-    /// Runs a single `fetch` in a brand new store.
+    /// Runs a single `render` in a brand new store.
     pub fn invoke(
         &self,
         plugin: &LoadedPlugin,
         config: &BTreeMap<String, String>,
         credentials: Arc<dyn CredentialProvider>,
-    ) -> Result<Vec<DisplayBlock>, PluginFault> {
+    ) -> Result<Ui, PluginFault> {
         let component = self.cache.get(&self.engine, &plugin.wasm)?;
         let limits: &Limits = &plugin.manifest.limits;
 
@@ -332,7 +332,7 @@ impl Runtime {
         let exported = instance.terrazzo_works_plugin_plugin();
 
         let result = exported
-            .call_fetch(&mut store)
+            .call_render(&mut store)
             .map_err(|err| classify(err, store.get_fuel().unwrap_or(0), residual_fuel));
 
         // The store (and with it the linear memory) is dropped here, on purpose.
@@ -458,6 +458,11 @@ mod e2e {
     use super::*;
     use crate::manifest::{LoadedPlugin, PluginManifest, Trigger};
     use crate::settings::MemoryStore;
+
+    /// Root node of a returned tree, if the arena actually has it.
+    fn root_node(ui: &Ui) -> Option<&Node> {
+        ui.nodes.get(ui.root as usize)
+    }
     use std::collections::BTreeMap;
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -490,7 +495,7 @@ mod e2e {
                 id: "works.terrazzo.gotify-inbox".into(),
                 name: "Gotify Inbox".into(),
                 version: "0.0.1".into(),
-                api_version: "1.0".into(),
+                api_version: "2.0".into(),
                 description: None,
                 entry: "plugin.wasm".into(),
                 trigger: Trigger::Interval { seconds: 60 },
@@ -519,12 +524,12 @@ mod e2e {
         // Nothing configured: the plugin must ask for the base URL, and must not
         // have been able to reach the network.
         let empty = BTreeMap::new();
-        let blocks = runtime
+        let ui = runtime
             .invoke(&plugin, &empty, credentials.clone())
             .expect("first invoke");
         assert!(
-            matches!(blocks.first(), Some(DisplayBlock::Badge(_))),
-            "expected a hint badge, got {blocks:?}"
+            matches!(root_node(&ui), Some(Node::Badge(_))),
+            "expected a hint badge, got {ui:?}"
         );
 
         // Configured host but no credential: proves `get-config` round-trips and
@@ -533,12 +538,12 @@ mod e2e {
             "base_url".to_string(),
             "https://gotify.example.com".to_string(),
         )]);
-        let blocks = runtime
+        let ui = runtime
             .invoke(&plugin, &config, credentials)
             .expect("second invoke");
 
-        match blocks.first() {
-            Some(DisplayBlock::Badge(badge)) => {
+        match root_node(&ui) {
+            Some(Node::Badge(badge)) => {
                 assert!(
                     badge.text.contains("token"),
                     "unexpected text: {}",

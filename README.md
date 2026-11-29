@@ -3,8 +3,8 @@
 Terrazzo Panel 的桌面宿主：Rust + **Iced 0.14** 的透明无边框面板窗口，内嵌
 **Wasmtime 48** 组件模型沙箱运行插件。
 
-契约来自 [`panel-spec`](https://github.com/terrazzo-works/panel-spec)（`terrazzo-works:plugin@1.0.0`），
-本仓库不重复定义 `DisplayBlock`。
+契约来自 [`panel-spec`](https://github.com/terrazzo-works/panel-spec)（`terrazzo-works:plugin@2.0.0`），
+本仓库不重复定义 Node。
 
 ## 能力
 
@@ -12,7 +12,7 @@ Terrazzo Panel 的桌面宿主：Rust + **Iced 0.14** 的透明无边框面板�
 | --- | --- |
 | 主界面 | 插件启用/禁用与配置；面板创建（选类型）、挂载、类型切换、层级、插件分配；开机启动与静默启动 |
 | 面板 | 面板 = 挂到桌面上的插件；每个面板一个无边框、透明窗口，可设为最上层或最下层 |
-| 沙箱运行时 | Wasmtime 48 组件模型；每次 `fetch` 新建 Store + 三重预算 |
+| 沙箱运行时 | Wasmtime 48 组件模型；每次 `render` 新建 Store + 三重预算 |
 | 调度 | `Unloaded → Running → Idle → Faulted` + 指数退避 |
 | 插件配置 | manifest `config` 表单（独立窗口）+ OS keychain 凭据 + HTTP allowlist |
 | 发版 | tag 即发版；Linux + Windows 在 ubuntu 交叉编译，macOS 在 macos-latest 出 universal；notes 自动汇总 |
@@ -22,7 +22,7 @@ Terrazzo Panel 的桌面宿主：Rust + **Iced 0.14** 的透明无边框面板�
 | 文件 | 职责 |
 | --- | --- |
 | `src/main.rs` | 应用状态、消息循环、每 100ms tick 驱动调度与结果回收 |
-| `src/renderer.rs` | **唯一**允许调用 Iced 控件 API 的模块：`DisplayBlock` → 控件、设置表单、外壳 |
+| `src/renderer.rs` | **唯一**允许调用 Iced 控件 API 的模块：Node → 控件、设置表单、外壳 |
 | `src/runtime.rs` | Wasmtime 沙箱：每次调用新建 Store、三重预算、host function 实现、trap 分类 |
 | `src/scheduler.rs` | `Unloaded → Running → Idle → Faulted` 状态机与指数退避 |
 | `src/panels.rs` | 面板模型 + **类型注册表**（`PanelKind`：轮播 / 堆叠；新增类型只需实现 trait 并注册） |
@@ -37,6 +37,34 @@ Terrazzo Panel 的桌面宿主：Rust + **Iced 0.14** 的透明无边框面板�
 | **主界面** | 主线程的窗口：插件、面板、启动选项都在这里管理，关掉就退出整个程序 |
 | **面板** | 挂到桌面上的插件（一个面板 = 一个桌面窗口，承载一个或多个插件） |
 | **挂载 / 取下** | 面板窗口的打开 / 关闭（配置保留） |
+
+## UI 契约（渲染树）
+
+插件只导出 `render: func() -> ui`，一次返回**一棵只有一个根节点的 UI 树**：
+
+```wit
+record layout { children: list<u32>, gap: u16, align: align }
+record grid-layout { children: list<u32>, gap: u16, columns: u16 }
+variant node {
+    text(string), %list(list<string>), badge(badge-view), divider,
+    row(layout), column(layout), grid(grid-layout),
+}
+record ui { root: u32, nodes: list<node> }
+```
+
+WIT 不支持递归类型，所以嵌套用**扁平 arena + 索引**表达：`ui.root` 指向根节点，
+容器节点的 `children` 指向子节点索引。好处是任意嵌套深度只传一次 `list<node>`，
+宿主可以线性遍历并施加边界：
+
+| 边界 | 值 | 越界行为 |
+| --- | --- | --- |
+| `MAX_DEPTH` | 16 | 停在该层（超出的子树不渲染） |
+| `MAX_CHILDREN` | 128 | 只渲染前 128 个子节点 |
+| 空 `nodes` / 非法 `root` | — | 整棵树降级成一行「插件返回了无法渲染的界面」 |
+
+组件类型只是**结构声明**，视觉决策（颜色、圆角、间距标度、字号）全部由宿主
+`renderer.rs` 决定，因此插件升级不会破坏宿主外观。宿主再把多棵这样的树放进面板
+做二次组合（一个面板可承载一个或多个插件）。
 
 ## 交互
 
@@ -111,7 +139,7 @@ Terrazzo Panel 的桌面宿主：Rust + **Iced 0.14** 的透明无边框面板�
 
 ## 安全模型
 
-- **每次 `fetch` 一个新 `Store`**：内存、fuel、epoch 全部重新授予，实例用完即弃。
+- **每次 `render` 一个新 `Store`**：内存、fuel、epoch 全部重新授予，实例用完即弃。
 - **三重预算**：`StoreLimits`（`memory_mib`）、`set_fuel(fuel)`（指令数）、`set_epoch_deadline(timeout_ms/50ms)`；
   后台 `terrazzo-epoch` 线程每 50ms `increment_epoch()`。
 - **trap 分类**：`Trap::OutOfFuel → fuel`、`Trap::Interrupt → timeout`、内存上限 → `memory`，
@@ -273,7 +301,7 @@ RUST_LOG=panel_host=debug cargo run
 - **透明**：窗口 `transparent: true` + `decorations: false`，同时应用级 `theme::Style`
   的 `background_color` 必须是 `Color::TRANSPARENT`，否则会得到一块不透明底板。
 - **插件隔离**（已实现，见 `src/runtime.rs`）：每次调度新建 `Store`，用 `StoreLimits`、
-  `set_fuel`、`set_epoch_deadline` 三重限制约束单次 `fetch`，绝不跨调用复用实例。
+  `set_fuel`、`set_epoch_deadline` 三重限制约束单次 `render`，绝不跨调用复用实例。
 
 ## 工具链
 

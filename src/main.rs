@@ -30,7 +30,7 @@ use tracing::{info, warn};
 
 use crate::manifest::LoadedPlugin;
 use crate::panels::{PanelLayer, PanelSpec, PanelsConfig};
-use crate::runtime::{DisplayBlock, PluginFault, Runtime};
+use crate::runtime::{PluginFault, Runtime, Ui};
 use crate::scheduler::Scheduler;
 use crate::settings::{CredentialProvider, CredentialStore};
 
@@ -65,7 +65,7 @@ fn view<'a>(app: &'a App, window: window::Id) -> iced::Element<'a, Message> {
 /// Result produced by a worker thread.
 struct JobResult {
     index: usize,
-    outcome: Result<Vec<DisplayBlock>, PluginFault>,
+    outcome: Result<Ui, PluginFault>,
 }
 
 pub struct App {

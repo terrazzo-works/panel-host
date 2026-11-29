@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
-pub const SUPPORTED_API_VERSION: &str = "1.0";
+pub const SUPPORTED_API_VERSION: &str = "2.0";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -308,7 +308,7 @@ mod tests {
         "id": "works.terrazzo.gotify-inbox",
         "name": "Gotify Inbox",
         "version": "0.1.0",
-        "api_version": "1.0",
+        "api_version": "2.0",
         "entry": "plugin.wasm",
         "trigger": { "type": "interval", "seconds": 60 },
         "limits": { "memory_mib": 64, "timeout_ms": 5000, "fuel": 100 },
@@ -370,14 +370,14 @@ mod tests {
     #[test]
     fn parses_valid_manifest() {
         let manifest = PluginManifest::parse(GOOD).unwrap();
-        assert_eq!(manifest.api_version, "1.0");
+        assert_eq!(manifest.api_version, "2.0");
         assert_eq!(manifest.config_defaults().get("max_messages").unwrap(), "5");
         assert!(manifest.credentials[0].secret);
     }
 
     #[test]
     fn rejects_wrong_api_version() {
-        let bad = GOOD.replace("\"1.0\",\n        \"entry\"", "\"2.0\",\n        \"entry\"");
+        let bad = GOOD.replace("\"api_version\": \"2.0\"", "\"api_version\": \"9.9\"");
         assert!(PluginManifest::parse(&bad).is_err());
     }
 

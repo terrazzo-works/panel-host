@@ -1,18 +1,63 @@
-package terrazzo-works:plugin@1.0.0;
+package terrazzo-works:plugin@2.0.0;
 
+/// The UI contract.
+///
+/// A plugin declares **one tree** with a single root node. Nesting is expressed
+/// with indices into a flat arena instead of recursive WIT types, so any depth
+/// works with one `list<node>` — and the host can render and bound it without
+/// recursion in the ABI.
+///
+/// The host owns styling (colours, radii, spacing scale); a plugin only declares
+/// structure. Panels are then composed by the host: several plugins' trees can
+/// be laid out inside one panel.
 interface types {
     enum badge-status { ok, warn, error }
 
-    /// Payload of a badge block: a status (drives host-side colouring) plus its label.
+    /// Cross-axis alignment of a container's children.
+    enum align { start, center, end, stretch }
+
+    /// Payload of a badge node: a status (drives host-side colouring) plus its label.
     record badge-view {
         status: badge-status,
         text: string,
     }
 
-    variant display-block {
+    /// Children plus spacing for `row` / `column`.
+    record layout {
+        children: list<u32>,
+        gap: u16,
+        align: align,
+    }
+
+    /// Children plus a fixed column count for `grid` (0 = as many as fit).
+    record grid-layout {
+        children: list<u32>,
+        gap: u16,
+        columns: u16,
+    }
+
+    /// One node of the tree. Containers point at their children by index.
+    variant node {
+        /// Plain text.
         text(string),
+        /// Bullet list.
         %list(list<string>),
+        /// Status badge.
         badge(badge-view),
+        /// Horizontal rule.
+        divider,
+        /// Horizontal container.
+        row(layout),
+        /// Vertical container.
+        column(layout),
+        /// Grid container.
+        grid(grid-layout),
+    }
+
+    /// A plugin's whole UI: `root` indexes into `nodes`.
+    record ui {
+        root: u32,
+        nodes: list<node>,
     }
 
     /// A resolved, **non-secret** configuration entry (manifest `config` + host settings).
@@ -58,11 +103,11 @@ interface host {
 }
 
 interface plugin {
-    use types.{display-block};
+    use types.{ui};
 
-    /// Produces the blocks to render. Invoked once per scheduling round on a
+    /// Produces the UI tree to render. Invoked once per scheduling round on a
     /// freshly instantiated store; no state survives between calls.
-    fetch: func() -> list<display-block>;
+    render: func() -> ui;
 }
 
 world panel-plugin {

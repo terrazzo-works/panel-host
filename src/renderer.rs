@@ -4,13 +4,13 @@
 //! into the layout code and the layout code never leaks into the runtime.
 
 use iced::widget::{
-    button, column, container, mouse_area, row, scrollable, slider, text, text_input,
+    button, column, container, mouse_area, row, scrollable, slider, text, text_input, Column, Row,
 };
 use iced::window::{self, Direction};
 use iced::{Border, Color, Element, Length, Shadow, Theme};
 
 use crate::panels::{PanelLayer, PanelSpec};
-use crate::runtime::{BadgeStatus, DisplayBlock};
+use crate::runtime::{Align, BadgeStatus, Layout, Node, Ui};
 use crate::{App, Message, Tab};
 
 const HAIRLINE: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.08);
@@ -547,28 +547,42 @@ fn plugin_section(app: &App, index: usize) -> Element<'_, Message> {
     .width(Length::Fill);
 
     if !slot.enabled {
-        section = section.push(hint("已禁用 · 用 ☰ 插件管理启用"));
-    } else if slot.blocks.is_empty() {
+        section = section.push(hint("已禁用 · 在「插件」tab 里启用"));
+    } else if let Some(ui) = &slot.ui {
+        section = section.push(render_tree(ui));
+    } else {
         section = section.push(hint(if slot.state.label() == "running" {
             "Loading…"
         } else {
             "Nothing to show yet."
         }));
-    } else {
-        for block in &slot.blocks {
-            section = section.push(render_block(block));
-        }
     }
 
     section.into()
 }
 
-/// Maps one contract block to a widget. The contract drives the palette.
-fn render_block(block: &DisplayBlock) -> Element<'_, Message> {
-    match block {
-        DisplayBlock::Text(value) => text(value.as_str()).size(13).into(),
+/// Deepest nesting the host will render. Trees come from plugins, so both the
+/// depth and the branching are bounded: a malformed tree degrades to a hint
+/// instead of blowing the stack or the layout.
+const MAX_DEPTH: u8 = 16;
+/// Largest number of children rendered per container.
+const MAX_CHILDREN: usize = 128;
 
-        DisplayBlock::List(items) => {
+/// Renders a plugin's `ui`: one root node plus an arena of nodes.
+fn render_tree(ui: &Ui) -> Element<'_, Message> {
+    node_element(ui, ui.root, 0).unwrap_or_else(|| hint("插件返回了无法渲染的界面"))
+}
+
+fn node_element(ui: &Ui, index: u32, depth: u8) -> Option<Element<'_, Message>> {
+    if depth > MAX_DEPTH {
+        return None;
+    }
+    let node = ui.nodes.get(index as usize)?;
+
+    Some(match node {
+        Node::Text(value) => text(value.as_str()).size(13).into(),
+
+        Node::List(items) => {
             let mut list = column![].spacing(4).width(Length::Fill);
             for item in items {
                 list = list.push(
@@ -583,26 +597,93 @@ fn render_block(block: &DisplayBlock) -> Element<'_, Message> {
             list.into()
         }
 
-        DisplayBlock::Badge(badge) => {
-            let status = badge.status;
-            container(
-                text(badge.text.as_str())
-                    .size(12)
-                    .color(status_color(status)),
-            )
-            .padding([2, 8])
-            .style(move |_theme: &Theme| container::Style {
-                background: Some(status_tint(status).into()),
-                border: Border {
-                    radius: 999.0.into(),
-                    width: 1.0,
-                    color: status_color(status),
-                },
+        Node::Badge(badge) => badge_widget(badge.status, badge.text.as_str()),
+
+        Node::Divider => container("")
+            .width(Length::Fill)
+            .height(1)
+            .style(|_theme: &Theme| container::Style {
+                background: Some(HAIRLINE.into()),
                 ..container::Style::default()
             })
-            .into()
+            .into(),
+
+        // `row` / `column` are containers: children are indices into the arena.
+        Node::Row(layout) => Row::with_children(children(ui, layout, depth))
+            .spacing(layout.gap as f32)
+            .align_y(alignment(layout.align))
+            .width(Length::Fill)
+            .into(),
+
+        Node::Column(layout) => Column::with_children(children(ui, layout, depth))
+            .spacing(layout.gap as f32)
+            .align_x(alignment(layout.align))
+            .width(Length::Fill)
+            .into(),
+
+        Node::Grid(grid) => {
+            // iced has no grid widget; a grid of `columns` is a column of rows.
+            let columns = (grid.columns.max(1)) as usize;
+            let mut rows = column![].spacing(grid.gap as f32).width(Length::Fill);
+            let mut current = Vec::new();
+            for child in grid
+                .children
+                .iter()
+                .take(MAX_CHILDREN)
+                .filter_map(|index| node_element(ui, *index, depth + 1))
+            {
+                current.push(child);
+                if current.len() == columns {
+                    rows = rows.push(
+                        Row::with_children(std::mem::take(&mut current))
+                            .spacing(grid.gap as f32)
+                            .width(Length::Fill),
+                    );
+                }
+            }
+            if !current.is_empty() {
+                rows = rows.push(
+                    Row::with_children(current)
+                        .spacing(grid.gap as f32)
+                        .width(Length::Fill),
+                );
+            }
+            rows.into()
         }
+    })
+}
+
+fn children<'a>(ui: &'a Ui, layout: &Layout, depth: u8) -> Vec<Element<'a, Message>> {
+    layout
+        .children
+        .iter()
+        .take(MAX_CHILDREN)
+        .filter_map(|index| node_element(ui, *index, depth + 1))
+        .collect()
+}
+
+fn alignment(align: Align) -> iced::Alignment {
+    match align {
+        Align::Start | Align::Stretch => iced::Alignment::Start,
+        Align::Center => iced::Alignment::Center,
+        Align::End => iced::Alignment::End,
     }
+}
+
+/// The contract's badge: status drives the palette.
+fn badge_widget<'a>(status: BadgeStatus, label: &'a str) -> Element<'a, Message> {
+    container(text(label).size(12).color(status_color(status)))
+        .padding([2, 8])
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(status_tint(status).into()),
+            border: Border {
+                radius: 999.0.into(),
+                width: 1.0,
+                color: status_color(status),
+            },
+            ..container::Style::default()
+        })
+        .into()
 }
 
 fn status_color(status: BadgeStatus) -> Color {
