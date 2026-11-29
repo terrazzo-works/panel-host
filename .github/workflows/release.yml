@@ -175,6 +175,14 @@ jobs:
             fi
             echo ""
             cat generated.md
+            echo ""
+            echo "### Commits"
+            echo ""
+            if [ "$BASELINE" = "none" ] || [ -z "$BASELINE" ]; then
+              git log --no-merges --pretty='- %h %s (%an)' --max-count=50 "$TAG"
+            else
+              git log --no-merges --pretty='- %h %s (%an)' "$BASELINE..$TAG"
+            fi
           } > notes.md
 
           echo "--- notes preview ---"
