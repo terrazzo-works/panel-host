@@ -65,7 +65,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: panel-host
+          shared-key: panel-host-check
 
       - uses: bytecodealliance/actions/wasm-tools/setup@v1
 
@@ -121,8 +121,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: panel-host
-          key: universal-apple-darwin
+          shared-key: panel-host-macos
 
       - name: cargo build (both slices)
         run: |
@@ -177,8 +176,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: panel-host
-          key: linux-both
+          shared-key: panel-host-linux
 
       - name: cargo build (x86_64)
         run: cargo build --release --locked --bin "$BIN" --target x86_64-unknown-linux-gnu
@@ -239,8 +237,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: panel-host
-          key: windows-both-xwin
+          shared-key: panel-host-windows
 
       - name: install clang + ninja (msvc sysroot links with clang-cl)
         run: |

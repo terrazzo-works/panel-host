@@ -1,0 +1,78 @@
+name: prune-caches
+
+# GitHub 给每个仓库 10 GB 的 Actions 缓存额度，超了按 LRU 淘汰。
+#
+# rust-cache 的主键里带 Cargo.lock 的哈希：依赖一变就是一个全新的 ~1.6 GB 条目，
+# 旧的还会留着（默认 7 天不访问才过期）。几次依赖更新就能堆到 10 GB 以上 ——
+# 之后每次保存都在跟淘汰赛跑，缓存时灵时不灵，构建动不动全量重编。
+#
+# 这里按 shared-key 前缀只保留最新的 keep 份（默认 1）。缓存随时可以重建，删多了
+# 只是下次构建慢一点，所以定时任务直接生效；手动触发默认 dry_run，只打印。
+
+on:
+  schedule:
+    - cron: "43 4 * * *"
+  workflow_dispatch:
+    inputs:
+      keep:
+        description: "每个前缀保留几份"
+        type: number
+        default: 1
+      dry_run:
+        description: "只打印，不删除"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: write # gh cache delete
+
+concurrency:
+  group: prune-caches
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    name: prune rust caches
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      KEEP: ${{ github.event.inputs.keep || '1' }}
+      DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+    steps:
+      - name: keep only the newest caches per prefix
+        run: |
+          set -euo pipefail
+
+          # 完整键是 v0-rust-<shared-key>-<os>-<arch>-<env hash>-<lock hash>；
+          # 按 shared-key 分组即可，后面的 os/arch/哈希都让前缀一起吃进来。
+          # shared-key 的取值必须和 build.yml / release.yml 里的一致。
+          prefixes="
+          v0-rust-panel-host-check-
+          v0-rust-panel-host-linux-
+          v0-rust-panel-host-windows-
+          v0-rust-panel-host-macos-
+          "
+
+          echo "keep=$KEEP dry_run=$DRY_RUN"
+
+          for prefix in $prefixes; do
+            # 按创建时间新的在前，跳过前 KEEP 份，其余删掉。
+            ids=$(gh cache list --limit 100 --key "$prefix" \
+              --json id,createdAt \
+              --jq "sort_by(.createdAt) | reverse | .[$KEEP:] | .[].id")
+
+            if [ -z "$ids" ]; then
+              echo "$prefix: nothing to prune"
+              continue
+            fi
+
+            for id in $ids; do
+              if [ "$DRY_RUN" = "true" ]; then
+                echo "would delete $prefix id=$id"
+              else
+                gh cache delete "$id" -R "$GH_REPO" && echo "deleted $prefix id=$id"
+              fi
+            done
+          done

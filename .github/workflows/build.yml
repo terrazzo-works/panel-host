@@ -6,6 +6,12 @@ name: build
 #
 # 与 release.yml 的 checks / build-* 步骤是刻意重复的：复用（workflow_call）会把
 # 已经跑绿的发布链路改一遍，收益不抵风险。改构建步骤时两个文件一起改。
+#
+# 缓存：Swatinem/rust-cache 的 shared-key 才是命名空间开关 —— 一旦给了 shared-key，
+# 它的 `key` 输入就被忽略（src/config.ts 里 key 只在没有 shared-key 时参与拼键），
+# 所以每个 job 必须各用一个 shared-key。之前四个 job 共用一个，linux(gnu) 和
+# windows(xwin) 会互相 restore 对方的 target/：日志里是"Cache hit"，但整棵目标树
+# 都对不上，构建照样全量重编。配额清理见 prune-caches.yml。
 
 on:
   workflow_dispatch:
@@ -52,7 +58,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: panel-host
+          shared-key: panel-host-check
 
       - name: fmt
         run: cargo fmt --all -- --check
@@ -87,8 +93,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: panel-host
-          key: linux-both
+          shared-key: panel-host-linux
 
       - name: cargo build (x86_64)
         run: cargo build --release --locked --bin "$BIN" --target x86_64-unknown-linux-gnu
@@ -139,8 +144,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: panel-host
-          key: windows-both-xwin
+          shared-key: panel-host-windows
 
       - name: install clang + ninja
         run: |
@@ -204,8 +208,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: panel-host
-          key: universal-apple-darwin
+          shared-key: panel-host-macos
 
       - name: cargo build (both slices)
         run: |
