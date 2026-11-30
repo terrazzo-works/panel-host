@@ -331,6 +331,15 @@ muted / danger`），**所有**颜色都从它取，浅色与深色各一套；�
 TERRAZZO_PLUGIN_DIR=./plugins cargo run   # 否则读 $XDG_DATA_HOME/terrazzo/plugins
 ```
 
+**目录名不必等于插件 id**：宿主按 `plugin.json` 里的 `id` 认插件，所以手工安装
+（把示例解压后直接拷进 `plugins/github-status/`）和宿主自己装的
+（`plugins/<id>/`）都能被发现。卸载时也一样：先看 `plugins/<id>`，找不到就扫一遍
+子目录里的 `plugin.json` 找 id 对得上的那个 —— 以前只按 id 拼路径，于是手工装的
+插件点「卸载」会报 `plugin ... is not installed`（目录明明在）。
+
+如果某个插件目录是**软链接**（开发时把 `plugins/foo` 指到源码目录），卸载只删链接
+本身，不会顺着链接把目标目录清空。
+
 ## 发版
 
 **tag 即发版**：推送 tag 后 `.github/workflows/release.yml` 校验 → 测试 → 构建 →

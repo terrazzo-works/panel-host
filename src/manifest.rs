@@ -249,12 +249,47 @@ pub fn uninstall(root: &Path, id: &str) -> Result<()> {
         bail!("refusing to remove unsafe plugin id `{id}`");
     }
 
-    let dir = root.join(id);
-    if !dir.is_dir() {
-        bail!("plugin `{id}` is not installed");
+    let dir = plugin_dir(root, id).with_context(|| format!("plugin `{id}` is not installed"))?;
+
+    // 如果是软链接（开发时把 plugins/foo 指到代码目录），只删链接本身：
+    // `remove_dir_all` 会顺着链接把**目标**目录清空，那是灾难。
+    let metadata =
+        fs::symlink_metadata(&dir).with_context(|| format!("reading {}", dir.display()))?;
+    if metadata.file_type().is_symlink() {
+        return fs::remove_file(&dir).with_context(|| format!("removing link {}", dir.display()));
     }
 
     fs::remove_dir_all(&dir).with_context(|| format!("removing {}", dir.display()))
+}
+
+/// 找到某个插件**真正**所在的目录。
+///
+/// 目录名不一定等于插件 id：宿主自己装的是 `plugins/<id>`，但手工装（把示例解压
+/// 直接拷进去）用的是 `plugins/github-status`，而 id 在 `plugin.json` 里。只按 id
+/// 拼路径会得到"not installed"——目录明明在，用户只是没用我们的命名。
+fn plugin_dir(root: &Path, id: &str) -> Option<PathBuf> {
+    let direct = root.join(id);
+    if direct.is_dir() {
+        return Some(direct);
+    }
+
+    // 退一步：扫各子目录的 plugin.json，找 id 对得上的那个。
+    for entry in fs::read_dir(root).ok()?.flatten() {
+        let dir = entry.path();
+        let manifest = dir.join("plugin.json");
+        if !manifest.is_file() {
+            continue;
+        }
+
+        let Ok(raw) = fs::read_to_string(&manifest) else {
+            continue;
+        };
+        if PluginManifest::parse(&raw).is_ok_and(|parsed| parsed.id == id) {
+            return Some(dir);
+        }
+    }
+
+    None
 }
 
 fn is_safe_id(id: &str) -> bool {
@@ -346,6 +381,60 @@ mod tests {
 
         uninstall(&root, &id).unwrap();
         assert!(discover(&root).unwrap().is_empty());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn uninstall_finds_a_plugin_whose_folder_is_not_named_after_its_id() {
+        let base = scratch("uninstall-by-id");
+        let root = base.join("plugins");
+        // 手工安装的布局：目录名是示例名，id 在 manifest 里。
+        let dir = root.join("gotify-inbox");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("plugin.json"), GOOD).unwrap();
+        fs::write(dir.join("plugin.wasm"), b"\0asm").unwrap();
+
+        assert_eq!(discover(&root).unwrap().len(), 1);
+
+        uninstall(&root, "works.terrazzo.gotify-inbox").unwrap();
+        assert!(
+            !dir.exists(),
+            "the folder that held the plugin must be gone"
+        );
+        assert!(discover(&root).unwrap().is_empty());
+
+        // 再卸一次要报"没装"，而不是删到别的东西。
+        let err = uninstall(&root, "works.terrazzo.gotify-inbox")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("is not installed"), "unexpected error: {err}");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// 软链接只删链接，不能顺着删到目标目录里 —— 开发时 `plugins/foo` 指向代码
+    /// 目录是很常见的做法。
+    #[cfg(unix)]
+    #[test]
+    fn uninstall_removes_a_symlinked_plugin_without_touching_its_target() {
+        let base = scratch("uninstall-link");
+        let root = base.join("plugins");
+        let real = base.join("dev-plugin");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&real).unwrap();
+        fs::write(real.join("plugin.json"), GOOD).unwrap();
+        fs::write(real.join("plugin.wasm"), b"\0asm").unwrap();
+
+        std::os::unix::fs::symlink(&real, root.join("linked")).unwrap();
+
+        uninstall(&root, "works.terrazzo.gotify-inbox").unwrap();
+
+        assert!(!root.join("linked").exists(), "the link must be gone");
+        assert!(
+            real.join("plugin.json").is_file(),
+            "the target directory must be untouched"
+        );
 
         let _ = fs::remove_dir_all(&base);
     }
