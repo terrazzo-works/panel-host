@@ -13,6 +13,7 @@
 
 mod desktop;
 mod install;
+mod logging;
 mod manifest;
 mod panels;
 mod pointer;
@@ -56,12 +57,10 @@ const PANEL_MIN_SIZE: Size = Size {
 };
 
 fn main() -> iced::Result {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "panel_host=info,warn".into()),
-        )
-        .init();
+    // 日志同时进 stderr、/ 文件（$XDG_STATE_HOME/terrazzo/logs）和主界面
+    // 「日志」tab 的环形缓冲。Windows 的 release 构建没有控制台，文件是唯一的
+    // 事后现场。
+    logging::init();
 
     iced::daemon(App::boot, App::update, view)
         .title("Terrazzo Panel")
@@ -124,6 +123,9 @@ pub struct App {
     pub uninstalling: Option<usize>,
     /// Rotation cursor per panel.
     pub cursors: Vec<usize>,
+    /// 日志 tab 的尾巴：只拷贝最近几百行，靠 `logs_seen` 避免每帧重拷。
+    pub logs: Vec<String>,
+    logs_seen: u64,
     next_rotation: Instant,
     configs: BTreeMap<String, BTreeMap<String, String>>,
     runtime: Arc<Runtime>,
@@ -205,6 +207,7 @@ pub enum Tab {
     Plugins,
     Panels,
     Settings,
+    Logs,
 }
 
 impl Tab {
@@ -213,6 +216,7 @@ impl Tab {
             Self::Plugins => "插件",
             Self::Panels => "面板",
             Self::Settings => "设置",
+            Self::Logs => "日志",
         }
     }
 }
@@ -244,6 +248,8 @@ pub enum Message {
     TogglePlugin(usize),
     /// Switch the main window between the plugin and panel tabs.
     SetTab(Tab),
+    /// Re-read the log tail (the 日志 tab also refreshes itself on every tick).
+    RefreshLogs,
     /// Open / close the 添加插件 dialog window.
     OpenInstallDialog,
     CloseInstallDialog,
@@ -298,7 +304,6 @@ pub enum Message {
     DragEnded,
     Quit,
     CloseRequested(window::Id),
-    Ignored,
 }
 
 impl App {
@@ -383,6 +388,8 @@ impl App {
             install_error: None,
             panel_dialog: None,
             editing: Vec::new(),
+            logs: Vec::new(),
+            logs_seen: 0,
         };
         app.pump(now);
 
@@ -441,13 +448,18 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Ignored => Task::none(),
             Message::Tick => {
                 let now = Instant::now();
                 self.drain(now);
                 self.pump(now);
                 self.rotate(now);
+                self.sync_logs();
                 self.sync_tray()
+            }
+            Message::RefreshLogs => {
+                self.logs = logging::snapshot();
+                self.logs_seen = logging::version();
+                Task::none()
             }
             Message::Refresh => {
                 self.scheduler.force_all(Instant::now());
@@ -484,6 +496,10 @@ impl App {
             }
             Message::SetTab(tab) => {
                 self.tab = tab;
+                // 切到日志 tab 时立刻拉一次，不用等下一个 tick。
+                if tab == Tab::Logs {
+                    return Task::done(Message::RefreshLogs);
+                }
                 Task::none()
             }
             Message::OpenInstallDialog => self.open_install_dialog(),
@@ -1033,6 +1049,24 @@ impl App {
         Task::batch(tasks)
     }
 
+    /// Refreshes the 日志 tab's tail when new lines arrived.
+    ///
+    /// Guarded by `logging::version()`: the tab is redrawn on every tick, but
+    /// cloning 500 lines ten times a second for nothing is silly.
+    fn sync_logs(&mut self) {
+        if self.tab != Tab::Logs {
+            return;
+        }
+
+        let version = logging::version();
+        if version == self.logs_seen {
+            return;
+        }
+
+        self.logs = logging::snapshot();
+        self.logs_seen = version;
+    }
+
     /// Brings the main window back from the tray (or from a minimized state).
     fn show_main(&self) -> Task<Message> {
         match self.main_window {
@@ -1580,15 +1614,22 @@ impl App {
         let mut subscriptions = vec![
             iced::time::every(TICK).map(|_| Message::Tick),
             window::close_requests().map(Message::CloseRequested),
-            window::events().map(|(id, event)| match event {
+            // 只要几何变化。`window::events()` 会把每一帧的 `RedrawRequested`
+            // 也塞进订阅通道，通道一满就刷 "TrySendError { kind: Full }"（日志
+            // 里那一大片警告就是它），而且每个事件还要白白走一次 update。
+            iced::event::listen_with(|event, _status, id| match event {
                 // `position` is `None` on Wayland, where clients cannot know
                 // where their window is; size is always reported.
-                window::Event::Opened { position, size } => {
-                    Message::Geometry(id, position, Some(size))
+                iced::event::Event::Window(window::Event::Opened { position, size }) => {
+                    Some(Message::Geometry(id, position, Some(size)))
                 }
-                window::Event::Moved(point) => Message::Geometry(id, Some(point), None),
-                window::Event::Resized(size) => Message::Geometry(id, None, Some(size)),
-                _ => Message::Ignored,
+                iced::event::Event::Window(window::Event::Moved(point)) => {
+                    Some(Message::Geometry(id, Some(point), None))
+                }
+                iced::event::Event::Window(window::Event::Resized(size)) => {
+                    Some(Message::Geometry(id, None, Some(size)))
+                }
+                _ => None,
             }),
         ];
 

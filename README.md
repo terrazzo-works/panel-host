@@ -376,6 +376,23 @@ cargo run            # Linux 需要 X11 或 Wayland 会话
 RUST_LOG=panel_host=debug cargo run
 ```
 
+### 日志
+
+日志同时写三处，三者是同一份内容（同一个 `tracing` layer 分发，不重复格式化）：
+
+| 去处 | 说明 |
+| --- | --- |
+| stderr | 和以前一样；`RUST_LOG` 控制级别 |
+| 文件 | `$XDG_STATE_HOME/terrazzo/logs/panel-host.log`（退到 `~/.local/state/...`），每行 flush，超过 4 MB 在启动时翻成 `.log.1` |
+| 主界面「日志」tab | 最近 500 行，monospace，tab 打开时随 tick 自动刷新 |
+
+为什么需要文件：Windows 的 release 构建是 GUI 子系统（没有控制台），面板收进托盘之后
+也没有终端可看 —— 事后排查只剩文件这一条路。
+
+`logging.rs` 没有用 `tracing-appender`：它要额外起一个后台线程和 channel，而这里一次
+运行也就几百行。一个自己实现的 `Layer` 直接写文件、顺手把同一行放进环形缓冲，界面和
+文件天然一致。
+
 ## 设计约束
 
 - **窗口所有权**：`iced::daemon` 默认不开窗口，且所有窗口关闭后进程仍存活。

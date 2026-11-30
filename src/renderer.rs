@@ -12,7 +12,7 @@ use iced::{Alignment, Border, Color, Element, Length, Theme};
 
 use crate::panels::{PanelLayer, PanelSpec};
 use crate::runtime::{Align, BadgeStatus, Layout, Node, Ui};
-use crate::{manifest, panels, prefs, App, Message, Tab};
+use crate::{logging, manifest, panels, prefs, App, Message, Tab};
 
 const HAIRLINE: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.08);
 const MUTED: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.55);
@@ -162,6 +162,7 @@ fn main_view(app: &App) -> Element<'_, Message> {
         Tab::Plugins => plugin_tab(app),
         Tab::Panels => panel_tab(app),
         Tab::Settings => settings_tab(app),
+        Tab::Logs => log_tab(app),
     };
 
     let content = column![main_header(app), tab_bar(app), body]
@@ -184,7 +185,7 @@ fn tab_bar(app: &App) -> Element<'_, Message> {
         let label = match tab {
             Tab::Plugins => format!("{} ({})", tab.label(), app.scheduler.slots().len()),
             Tab::Panels => format!("{} ({})", tab.label(), app.panels.panels.len()),
-            Tab::Settings => tab.label().to_owned(),
+            Tab::Settings | Tab::Logs => tab.label().to_owned(),
         };
         let active = app.tab == tab;
 
@@ -197,9 +198,57 @@ fn tab_bar(app: &App) -> Element<'_, Message> {
             })
     };
 
-    row![tabs(Tab::Plugins), tabs(Tab::Panels), tabs(Tab::Settings)]
-        .spacing(6)
-        .into()
+    row![
+        tabs(Tab::Plugins),
+        tabs(Tab::Panels),
+        tabs(Tab::Settings),
+        tabs(Tab::Logs)
+    ]
+    .spacing(6)
+    .into()
+}
+
+/// 日志 tab: the tail of the run log, same lines the file gets.
+///
+/// Reading the log used to mean restarting from a terminal; the whole point of
+/// keeping a ring buffer in [`crate::logging`] is that this tab can just show it.
+fn log_tab(app: &App) -> Element<'_, Message> {
+    let path = logging::path()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "（无法确定日志文件路径）".to_owned());
+
+    let mut lines = column![].spacing(1).width(Length::Fill);
+
+    if app.logs.is_empty() {
+        lines = lines.push(hint("还没有日志。"));
+    }
+
+    for line in &app.logs {
+        lines = lines.push(
+            text(line.as_str())
+                .size(11)
+                .font(iced::Font::MONOSPACE)
+                .width(Length::Fill),
+        );
+    }
+
+    column![
+        row![
+            text(path).size(10).style(muted_text),
+            container("").width(Length::Fill),
+            button(text("刷新").size(11))
+                .on_press(Message::RefreshLogs)
+                .padding([3, 10]),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        scrollable(lines).height(Length::Fill).width(Length::Fill),
+        hint("日志同时写在上面这个文件里，界面只保留最近 500 行。"),
+    ]
+    .spacing(8)
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
 }
 
 /// Plugin tab: manage installed plugins (enable/disable, settings, uninstall)
