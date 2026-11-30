@@ -340,15 +340,19 @@ jobs:
             asset_base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG"
             dl() { printf '[%s](%s)' "$1" "$asset_base/$2"; }
 
-            echo "### 平台产物"
+            echo "### 下载"
             echo ""
-            echo "| 平台 | x86_64 | arm64 (aarch64) |"
-            echo "| --- | --- | --- |"
-            echo "| Linux | $(dl tar.gz "$BIN-$TAG-x86_64-unknown-linux-gnu.tar.gz") | $(dl tar.gz "$BIN-$TAG-aarch64-unknown-linux-gnu.tar.gz") |"
-            echo "| Windows | $(dl zip "$BIN-$TAG-x86_64-pc-windows-msvc.zip") | $(dl zip "$BIN-$TAG-aarch64-pc-windows-msvc.zip") |"
-            echo "| macOS | $(dl universal "$BIN-$TAG-universal-apple-darwin.tar.gz") | 同上（universal 同时含 arm64 与 x86_64）|"
+            # 一行一个包，每格都是直链。GFM 不支持合并单元格，所以 macOS 的
+            # universal 包单独占一行、架构列写清楚，而不是留一个「同上」。
+            echo "| 平台 | 架构 | 包 | 校验 |"
+            echo "| --- | --- | --- | --- |"
+            echo "| Linux | x86_64 | $(dl tar.gz "$BIN-$TAG-x86_64-unknown-linux-gnu.tar.gz") | $(dl .sha256 "$BIN-$TAG-x86_64-unknown-linux-gnu.tar.gz.sha256") |"
+            echo "| Linux | aarch64 | $(dl tar.gz "$BIN-$TAG-aarch64-unknown-linux-gnu.tar.gz") | $(dl .sha256 "$BIN-$TAG-aarch64-unknown-linux-gnu.tar.gz.sha256") |"
+            echo "| Windows | x86_64 | $(dl zip "$BIN-$TAG-x86_64-pc-windows-msvc.zip") | $(dl .sha256 "$BIN-$TAG-x86_64-pc-windows-msvc.zip.sha256") |"
+            echo "| Windows | arm64 | $(dl zip "$BIN-$TAG-aarch64-pc-windows-msvc.zip") | $(dl .sha256 "$BIN-$TAG-aarch64-pc-windows-msvc.zip.sha256") |"
+            echo "| macOS | universal（x86_64 + arm64） | $(dl tar.gz "$BIN-$TAG-universal-apple-darwin.tar.gz") | $(dl .sha256 "$BIN-$TAG-universal-apple-darwin.tar.gz.sha256") |"
             echo ""
-            echo "每个包旁边都有同名 \`.sha256\`。macOS / Windows 产物未签名。"
+            echo "macOS 与 Windows 产物未签名。"
             echo ""
             cat generated.md
             echo ""
