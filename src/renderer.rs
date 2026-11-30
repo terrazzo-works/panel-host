@@ -83,18 +83,156 @@ pub fn view(app: &App, window: window::Id) -> Element<'_, Message> {
     if Some(window) == app.main_window {
         main_view(app)
     } else if Some(window) == app.settings {
-        settings_window(app)
+        settings_window(app, window)
     } else if Some(window) == app.install_dialog {
-        install_dialog_view(app)
+        install_dialog_view(app, window)
     } else if Some(window) == app.panel_dialog {
-        panel_dialog_view(app)
+        panel_dialog_view(app, window)
     } else if Some(window) == app.source_dialog {
-        source_dialog_view(app)
+        source_dialog_view(app, window)
     } else if let Some(index) = app.panel_for_window(window) {
         panel_window(app, index, window)
     } else {
         hint("这个窗口没有对应的视图")
     }
+}
+
+// ---------------------------------------------------------------------------
+// 控件词汇表
+//
+// 所有窗口的按钮、按钮条、弹窗外壳都只从这里来。以前每个界面自己写
+// `button(text(..).size(..)).padding(..)`，于是同一个「取消」在弹窗里是 12 号字
+// 带内边距、在列表里是 11 号字、在设置里干脆写成英文 Cancel；「确认」有的在左、
+// 有的在右。尺寸、权重、顺序、对齐现在各只有一处定义。
+// ---------------------------------------------------------------------------
+
+/// 动作按钮的字号与内边距。
+const ACTION_TEXT: f32 = 12.0;
+const ACTION_PAD: [u16; 2] = [5, 14];
+/// 卡片内部的小按钮。
+const SMALL_TEXT: f32 = 11.0;
+const SMALL_PAD: [u16; 2] = [3, 10];
+/// 列表卡片的内边距（插件行、面板行、源行、设置分组都一样）。
+const CARD_PAD: f32 = 10.0;
+/// 弹窗标题的字号（主界面标题是 20）。
+const DIALOG_TITLE: f32 = 16.0;
+
+/// 一个按钮的权重：只决定它长什么样，不决定它做什么。
+#[derive(Debug, Clone, Copy)]
+enum Weight {
+    /// 次要动作：取消、关闭，以及各种「还能再点」的入口。
+    Plain,
+    /// 主操作。一个对话框里只应该有一个。
+    Primary,
+    /// 不可逆的删除。
+    Danger,
+}
+
+fn weight_style(weight: Weight) -> impl Fn(&Theme, button::Status) -> button::Style + Copy {
+    move |theme, status| match weight {
+        Weight::Plain => button::secondary(theme, status),
+        Weight::Primary => button::primary(theme, status),
+        // 红色只用来标文字，不整块染红：列表里每行都有删除按钮，满屏红块就没法
+        // 看出哪一个是危险操作了。
+        Weight::Danger => {
+            let mut style = button::secondary(theme, status);
+            style.text_color = ink(theme).danger;
+            style
+        }
+    }
+}
+
+/// 动作按钮。`message` 为 `None` 时画成禁用态：位置还在，但按不动。
+fn action<'a>(
+    label: impl Into<String>,
+    weight: Weight,
+    message: Option<Message>,
+) -> Element<'a, Message> {
+    let control = button(text(label.into()).size(ACTION_TEXT))
+        .padding(ACTION_PAD)
+        .style(weight_style(weight));
+
+    match message {
+        Some(message) => control.on_press(message).into(),
+        None => control.into(),
+    }
+}
+
+/// 卡片内部的小按钮。
+fn small_action<'a>(
+    label: impl Into<String>,
+    weight: Weight,
+    message: Message,
+) -> Element<'a, Message> {
+    button(text(label.into()).size(SMALL_TEXT))
+        .on_press(message)
+        .padding(SMALL_PAD)
+        .style(weight_style(weight))
+        .into()
+}
+
+/// 对话框底部按钮条：**取消在左、主操作在右**，整条贴右边缘。
+///
+/// 这一个函数就替掉了以前每个弹窗各自拼的一行 —— 「关闭 / 安装」「取消 / 添加」
+/// 「Save / Cancel」三种顺序和对齐，现在都只有一种。
+fn dialog_footer<'a>(buttons: Vec<Element<'a, Message>>) -> Element<'a, Message> {
+    container(
+        Row::with_children(buttons)
+            .spacing(8)
+            .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .align_x(Alignment::End)
+    .into()
+}
+
+/// 窗口控制按钮（— / ▢ / ✕）。主界面和弹窗都用它，于是标题栏右侧那组符号
+/// 看起来是同一套东西。
+const WINDOW_CONTROL_TEXT: f32 = 13.0;
+
+fn window_control<'a>(symbol: &'a str, message: Message) -> Element<'a, Message> {
+    button(text(symbol).size(WINDOW_CONTROL_TEXT))
+        .on_press(message)
+        .padding(4)
+        .style(button::text)
+        .into()
+}
+
+/// 所有弹窗共用的外壳：自绘标题栏（拖动 + ✕）、圆角卡片、边框上的缩放手柄。
+///
+/// `close` 是「这个弹窗被关掉」的消息，和底部「取消 / 关闭」用的是同一个 —— ✕ 与
+/// 取消在语义上本来就一样。
+fn dialog_shell<'a>(
+    window: window::Id,
+    title: &'a str,
+    close: Message,
+    content: Element<'a, Message>,
+) -> Element<'a, Message> {
+    let header = row![
+        text(title).size(DIALOG_TITLE),
+        container("").width(Length::Fill),
+        // 弹窗没有「最小化 / 最大化」，所以只有 ✕。
+        window_control("✕", close),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let card = popup_card(
+        column![
+            mouse_area(header)
+                .on_press(Message::DragDialog(window))
+                .interaction(iced::mouse::Interaction::Grab),
+            content,
+        ]
+        .spacing(12)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into(),
+    );
+
+    resize_borders(card, move |direction| {
+        Message::ResizeDialog(window, direction)
+    })
 }
 
 /// Header of the management window, including its own window controls: the
@@ -126,23 +264,11 @@ fn main_header(app: &App) -> Element<'_, Message> {
         // A decoration-less window has no ✕/▢/— of its own, so the header
         // carries them. Maximize is here because the OS double-click title bar
         // gesture would otherwise be unavailable.
-        bar = bar.push(
-            button(text("—").size(13))
-                .on_press(Message::Minimize(window))
-                .padding(4),
-        );
-        bar = bar.push(
-            button(text("▢").size(13))
-                .on_press(Message::ToggleMaximize(window))
-                .padding(4),
-        );
+        bar = bar.push(window_control("—", Message::Minimize(window)));
+        bar = bar.push(window_control("▢", Message::ToggleMaximize(window)));
     }
 
-    let bar = bar.push(
-        button(text("✕").size(13))
-            .on_press(Message::Quit)
-            .padding(4),
-    );
+    let bar = bar.push(window_control("✕", Message::Quit));
 
     match app.main_window {
         Some(window) => mouse_area(bar)
@@ -243,11 +369,11 @@ fn sources_tab(app: &App) -> Element<'_, Message> {
             );
         }
 
-        header = header.push(
-            button(text("删除").size(11))
-                .on_press(Message::RemoveSource(index))
-                .padding([3, 8]),
-        );
+        header = header.push(small_action(
+            "删除",
+            Weight::Danger,
+            Message::RemoveSource(index),
+        ));
 
         let mut card = column![header, hint(source.url.clone())]
             .spacing(6)
@@ -267,19 +393,15 @@ fn sources_tab(app: &App) -> Element<'_, Message> {
 
         list = list.push(
             container(card)
-                .padding(10)
+                .padding(CARD_PAD)
                 .width(Length::Fill)
                 .style(card_style),
         );
     }
 
     let mut actions = row![
-        button(text("添加源").size(12))
-            .on_press(Message::OpenSourceDialog)
-            .padding([4, 12]),
-        button(text("刷新全部").size(12))
-            .on_press(Message::RefreshSources)
-            .padding([4, 12]),
+        action("添加源", Weight::Primary, Some(Message::OpenSourceDialog)),
+        action("刷新全部", Weight::Plain, Some(Message::RefreshSources)),
     ]
     .spacing(8);
 
@@ -298,35 +420,40 @@ fn sources_tab(app: &App) -> Element<'_, Message> {
 }
 
 /// 添加源：一个 URL 输入框。
-fn source_dialog_view(app: &App) -> Element<'_, Message> {
+fn source_dialog_view(app: &App, window: window::Id) -> Element<'_, Message> {
     let status = app
         .source_status
         .clone()
         .map(|text| Element::from(iced::widget::text(text).size(11).style(danger_text)))
-        .unwrap_or_else(|| Element::from(hint("")));
+        .unwrap_or_else(|| hint(""));
 
     let body = column![
-        iced::widget::text("添加插件源").size(15),
-        hint("填一份索引的地址（YAML 或 JSON）。索引里的每个插件都要有 id 和压缩包地址；带 sha256 会先校验再安装。"),
+        hint(
+            "填一份索引的地址（YAML 或 JSON）。索引里的每个插件都要有 id 和压缩包地址；\
+             带 sha256 会先校验再安装。"
+        ),
         text_input("https://example.com/plugins/index.yaml", &app.source_input)
             .on_input(Message::SourceInputChanged)
             .on_submit(Message::AddSource)
             .padding(8),
         status,
-        row![
-            button(text("取消").size(12))
-                .on_press(Message::CloseSourceDialog)
-                .padding([4, 12]),
-            button(text("添加").size(12))
-                .on_press(Message::AddSource)
-                .padding([4, 12]),
-        ]
-        .spacing(8),
+        // 按钮条永远贴在窗口底部，而不是跟着内容浮在半空。
+        container("").height(Length::Fill),
+        dialog_footer(vec![
+            action("取消", Weight::Plain, Some(Message::CloseSourceDialog),),
+            action("添加", Weight::Primary, Some(Message::AddSource)),
+        ]),
     ]
     .spacing(10)
-    .width(Length::Fill);
+    .width(Length::Fill)
+    .height(Length::Fill);
 
-    popup_card(body.into())
+    dialog_shell(
+        window,
+        "添加插件源",
+        Message::CloseSourceDialog,
+        body.into(),
+    )
 }
 
 /// 日志 tab: the tail of the run log, same lines the file gets.
@@ -356,9 +483,7 @@ fn log_tab(app: &App) -> Element<'_, Message> {
         row![
             text(path).size(10).style(muted_text),
             container("").width(Length::Fill),
-            button(text("刷新").size(11))
-                .on_press(Message::RefreshLogs)
-                .padding([3, 10]),
+            small_action("刷新", Weight::Plain, Message::RefreshLogs),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
@@ -377,12 +502,12 @@ fn plugin_tab(app: &App) -> Element<'_, Message> {
     column![
         scrollable(plugin_list(app)).height(Length::Fill),
         row![
-            button(text("添加插件").size(12))
-                .on_press(Message::OpenInstallDialog)
-                .padding([4, 12]),
-            button(text("全部刷新").size(12))
-                .on_press(Message::Refresh)
-                .padding([4, 12]),
+            action(
+                "添加插件",
+                Weight::Primary,
+                Some(Message::OpenInstallDialog)
+            ),
+            action("全部刷新", Weight::Plain, Some(Message::Refresh)),
         ]
         .spacing(8),
     ]
@@ -413,18 +538,18 @@ fn panel_tab(app: &App) -> Element<'_, Message> {
             .into(),
         ),
         row![
-            button(text("添加面板").size(12))
-                .on_press(Message::OpenPanelDialog)
-                .padding([4, 12]),
-            button(text("隐藏面板").size(12))
-                .on_press(Message::SetPanelsHidden(true))
-                .padding([4, 12]),
-            button(text("显示面板").size(12))
-                .on_press(Message::SetPanelsHidden(false))
-                .padding([4, 12]),
-            button(text("取下全部").size(12))
-                .on_press(Message::CloseAllPanels)
-                .padding([4, 12]),
+            action("添加面板", Weight::Primary, Some(Message::OpenPanelDialog)),
+            action(
+                "隐藏面板",
+                Weight::Plain,
+                Some(Message::SetPanelsHidden(true))
+            ),
+            action(
+                "显示面板",
+                Weight::Plain,
+                Some(Message::SetPanelsHidden(false))
+            ),
+            action("取下全部", Weight::Plain, Some(Message::CloseAllPanels)),
         ]
         .spacing(8),
     ]
@@ -438,7 +563,7 @@ fn panel_tab(app: &App) -> Element<'_, Message> {
 /// and its component. Installing copies it into the plugin root.
 /// 添加插件 dialog: the three ways a plugin actually arrives — a link, a folder,
 /// or an archive. All three are read on a worker thread.
-fn install_dialog_view(app: &App) -> Element<'_, Message> {
+fn install_dialog_view(app: &App, window: window::Id) -> Element<'_, Message> {
     let mut kinds = row![].spacing(6);
     for kind in crate::InstallKind::ALL {
         kinds = kinds.push(
@@ -491,11 +616,11 @@ fn install_dialog_view(app: &App) -> Element<'_, Message> {
     .align_y(iced::Alignment::Center);
 
     if app.install_kind.pickable() {
-        source = source.push(
-            button(text("选择…").size(12))
-                .on_press(Message::PickInstallPath)
-                .padding([4, 12]),
-        );
+        source = source.push(action(
+            "选择…",
+            Weight::Plain,
+            Some(Message::PickInstallPath),
+        ));
     }
 
     let install_label = if app.installing {
@@ -507,11 +632,6 @@ fn install_dialog_view(app: &App) -> Element<'_, Message> {
     let ready = !app.installing
         && (app.install_kind != crate::InstallKind::Source || app.source_pick.is_some());
 
-    let mut install_button = button(text(install_label).size(12)).padding([4, 14]);
-    if ready {
-        install_button = install_button.on_press(Message::StartInstall);
-    }
-
     let intro = match app.install_kind {
         crate::InstallKind::Source => {
             "从订阅的源里选一个插件。源的增删与刷新在「源」tab —— 订阅源只是拿到清单，\
@@ -520,20 +640,9 @@ fn install_dialog_view(app: &App) -> Element<'_, Message> {
         _ => "四种来源任选：http(s) 链接、已解开的目录、.zip / .tar.gz 压缩包，或已订阅的源。",
     };
 
-    let mut form = column![
-        text("添加插件").size(16),
-        hint(intro),
-        kinds,
-        source,
-        row![
-            install_button,
-            button(text("关闭").size(12))
-                .on_press(Message::CloseInstallDialog)
-                .padding([4, 12]),
-        ]
-        .spacing(8),
-    ]
-    .spacing(10);
+    let mut form = column![hint(intro), kinds, source]
+        .spacing(10)
+        .width(Length::Fill);
 
     if let Some(error) = &app.install_error {
         form = form.push(text(error.clone()).size(11).style(danger_text));
@@ -544,44 +653,68 @@ fn install_dialog_view(app: &App) -> Element<'_, Message> {
          <数据目录>/terrazzo/plugins/<plugin-id>；manifest 与组件都在写入前校验。",
     ));
 
-    popup_card(form.width(Length::Fill).into())
+    let body = column![
+        form,
+        container("").height(Length::Fill),
+        dialog_footer(vec![
+            action("关闭", Weight::Plain, Some(Message::CloseInstallDialog)),
+            action(
+                install_label,
+                Weight::Primary,
+                ready.then_some(Message::StartInstall),
+            ),
+        ]),
+    ]
+    .spacing(10)
+    .width(Length::Fill)
+    .height(Length::Fill);
+
+    dialog_shell(window, "添加插件", Message::CloseInstallDialog, body.into())
 }
 
 /// 添加面板 dialog: pick a kind. The list comes from the `PanelKind` registry, so
 /// a new kind shows up here without touching this file.
-fn panel_dialog_view(app: &App) -> Element<'_, Message> {
-    let mut list = column![
-        text("添加面板").size(16),
-        hint("选一个类型；类型来自 panels::Kinds 注册表，新增类型不需要改渲染层。"),
-    ]
-    .spacing(10);
+fn panel_dialog_view(app: &App, window: window::Id) -> Element<'_, Message> {
+    // 每一条都是「选它就创建」，所以用主操作样式的整行按钮，而不是卡片角落里的
+    // 小按钮 —— 这个弹窗里没有别的按钮，权重不需要再分主次。
+    let mut list = column![hint(
+        "选一个类型；类型来自 panels::Kinds 注册表，新增类型不需要改渲染层。"
+    ),]
+    .spacing(8)
+    .width(Length::Fill);
 
     for kind in app.kinds.all() {
         list = list.push(
-            container(
+            button(
                 row![
-                    button(text(format!("+ {}", kind.label())).size(12))
-                        .on_press(Message::CreatePanel(kind.id().to_owned()))
-                        .padding([4, 12]),
+                    text(format!("+ {}", kind.label())).size(12),
+                    // 说明紧跟标签，不推到右边缘：整行都是一个按钮，读起来像一句
+                    // 话，而不是「名称 …… 一大段空白 …… 说明」。
                     text(kind.description()).size(11).style(muted_text),
                 ]
                 .spacing(10)
-                .align_y(iced::Alignment::Center),
+                .align_y(Alignment::Center),
             )
-            .padding(8)
+            .on_press(Message::CreatePanel(kind.id().to_owned()))
+            .padding([6, 10])
             .width(Length::Fill)
-            .style(card_style),
+            .style(button::secondary),
         );
     }
 
-    list = list.push(
-        row![button(text("关闭").size(12))
-            .on_press(Message::ClosePanelDialog)
-            .padding([4, 12])]
-        .spacing(8),
-    );
+    let body = column![
+        scrollable(list).height(Length::Fill),
+        dialog_footer(vec![action(
+            "关闭",
+            Weight::Plain,
+            Some(Message::ClosePanelDialog)
+        )]),
+    ]
+    .spacing(10)
+    .width(Length::Fill)
+    .height(Length::Fill);
 
-    popup_card(list.width(Length::Fill).into())
+    dialog_shell(window, "添加面板", Message::ClosePanelDialog, body.into())
 }
 
 /// 设置 tab: host-level preferences belong to the process, not to any plugin, so
@@ -657,9 +790,7 @@ fn settings_tab(app: &App) -> Element<'_, Message> {
                  要真正退出用右边的「退出应用」。托盘不可用时退回最小化到任务栏。",
                 row![
                     toggler(app.prefs.close_minimizes).on_toggle(|_| Message::ToggleCloseMinimizes),
-                    button(text("退出应用").size(12))
-                        .on_press(Message::QuitNow)
-                        .padding([5, 12]),
+                    action("退出应用", Weight::Danger, Some(Message::QuitNow)),
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center)
@@ -765,19 +896,19 @@ fn update_card(app: &App) -> Element<'_, Message> {
     let mut actions = row![].spacing(8);
 
     if !busy {
-        actions = actions.push(
-            button(text("检查更新").size(12))
-                .on_press(Message::CheckUpdate)
-                .padding([4, 12]),
-        );
+        actions = actions.push(action(
+            "检查更新",
+            Weight::Plain,
+            Some(Message::CheckUpdate),
+        ));
     }
 
     if matches!(app.update, UpdateState::Available(_)) {
-        actions = actions.push(
-            button(text("立即更新").size(12))
-                .on_press(Message::InstallUpdate)
-                .padding([4, 12]),
-        );
+        actions = actions.push(action(
+            "立即更新",
+            Weight::Primary,
+            Some(Message::InstallUpdate),
+        ));
     }
 
     container(
@@ -885,24 +1016,21 @@ fn plugin_list(app: &App) -> Element<'_, Message> {
                     .spacing(2)
                     .width(Length::Fill),
                     toggler(slot.enabled).on_toggle(move |_| Message::TogglePlugin(index)),
-                    button(text("设置").size(11))
-                        .on_press(Message::OpenSettingsFor(index))
-                        .padding([3, 8]),
-                    button(
-                        text(if app.uninstalling == Some(index) {
+                    small_action("设置", Weight::Plain, Message::OpenSettingsFor(index)),
+                    small_action(
+                        if app.uninstalling == Some(index) {
                             "确认删除"
                         } else {
                             "卸载"
-                        })
-                        .size(11),
-                    )
-                    .on_press(Message::UninstallPlugin(index))
-                    .padding([3, 8]),
+                        },
+                        Weight::Danger,
+                        Message::UninstallPlugin(index),
+                    ),
                 ]
                 .spacing(8)
                 .align_y(iced::Alignment::Center),
             )
-            .padding(8)
+            .padding(CARD_PAD)
             .width(Length::Fill)
             .style(card_style),
         );
@@ -927,25 +1055,27 @@ fn panel_list(app: &App) -> Element<'_, Message> {
         let editing = window.is_some_and(|window| app.editing.contains(&window));
 
         // Mount/unmount, edit mode, delete — the panel itself has no controls.
-        let mut actions = row![button(text(if mounted { "取下" } else { "挂载" }).size(11))
-            .on_press(Message::ToggleMount(index))
-            .padding([3, 8])]
+        let mut actions = row![small_action(
+            if mounted { "取下" } else { "挂载" },
+            Weight::Plain,
+            Message::ToggleMount(index)
+        )]
         .spacing(6)
         .align_y(Alignment::Center);
 
         if let Some(window) = window {
-            actions = actions.push(
-                button(text(if editing { "完成编辑" } else { "编辑" }).size(11))
-                    .on_press(Message::TogglePanelEdit(window))
-                    .padding([3, 8]),
-            );
+            actions = actions.push(small_action(
+                if editing { "完成编辑" } else { "编辑" },
+                Weight::Plain,
+                Message::TogglePanelEdit(window),
+            ));
         }
 
-        actions = actions.push(
-            button(text("删除").size(11))
-                .on_press(Message::RemovePanel(index))
-                .padding([3, 8]),
-        );
+        actions = actions.push(small_action(
+            "删除",
+            Weight::Danger,
+            Message::RemovePanel(index),
+        ));
 
         let mut chips = column![].spacing(4).width(Length::Fill);
         for slot in app.scheduler.slots() {
@@ -1014,7 +1144,7 @@ fn panel_list(app: &App) -> Element<'_, Message> {
                 .spacing(8)
                 .width(Length::Fill),
             )
-            .padding(8)
+            .padding(CARD_PAD)
             .width(Length::Fill)
             .style(card_style),
         );
@@ -1528,49 +1658,44 @@ fn popup_card(content: Element<'_, Message>) -> Element<'_, Message> {
 }
 
 /// The settings popup is its own OS window: the panel surface stays a dashboard.
-fn settings_window(app: &App) -> Element<'_, Message> {
+fn settings_window(app: &App, window: window::Id) -> Element<'_, Message> {
     let Some(slot) = app.scheduler.get(app.selected) else {
-        return container(text("no plugin selected").size(12).style(muted_text))
-            .padding(16)
-            .into();
+        let body = column![
+            hint("没有选中的插件。"),
+            container("").height(Length::Fill),
+            dialog_footer(vec![action(
+                "关闭",
+                Weight::Plain,
+                Some(Message::CloseSettings)
+            )]),
+        ]
+        .spacing(10)
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+        return dialog_shell(window, "插件设置", Message::CloseSettings, body.into());
     };
 
     let heading = column![
-        text("插件设置").size(15),
-        text(slot.plugin.manifest.name.clone())
-            .size(12)
-            .style(muted_text),
+        text(slot.plugin.manifest.name.clone()).size(13),
         text(slot.id().to_owned()).size(10).style(muted_text),
     ]
     .spacing(2);
 
-    container(
-        column![
-            heading,
-            scrollable(form_fields(app)).height(Length::Fill),
-            row![
-                button(text("Save").size(12)).on_press(Message::SaveSettings),
-                button(text("Cancel").size(12)).on_press(Message::CloseSettings),
-            ]
-            .spacing(8),
-        ]
-        .spacing(12)
-        .height(Length::Fill),
-    )
-    .padding(16)
+    let body = column![
+        heading,
+        scrollable(form_fields(app)).height(Length::Fill),
+        // 和其他弹窗一样：取消在左、保存在右。
+        dialog_footer(vec![
+            action("取消", Weight::Plain, Some(Message::CloseSettings)),
+            action("保存", Weight::Primary, Some(Message::SaveSettings)),
+        ]),
+    ]
+    .spacing(12)
     .width(Length::Fill)
-    .height(Length::Fill)
-    .style(|theme: &Theme| container::Style {
-        background: Some(ink(theme).card.into()),
-        border: Border {
-            radius: 12.0.into(),
-            width: 1.0,
-            color: ink(theme).border,
-        },
-        text_color: Some(ink(theme).text),
-        ..container::Style::default()
-    })
-    .into()
+    .height(Length::Fill);
+
+    dialog_shell(window, "插件设置", Message::CloseSettings, body.into())
 }
 
 /// Config properties from the manifest schema plus the declared credentials.

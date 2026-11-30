@@ -98,6 +98,23 @@ WIT 不支持递归类型，所以嵌套用**扁平 arena + 索引**表达：`ui
    这类一次性动作用按钮。
    添加面板同样是**独立弹窗**：类型列表来自 `PanelKind` 注册表。
 
+### 弹窗与按钮的一致性
+
+四个弹窗（添加插件 / 添加面板 / 添加源 / 插件设置）以前各写各的：有的带系统标题栏、有的没有；
+确认按钮有的在左、有的在右；同一个「取消」在弹窗里是 12 号字带内边距，在列表里是 11 号字；
+插件设置弹窗底部更是直接写着英文 `Save` / `Cancel`。现在这些都只在一个地方定义
+（`renderer.rs` 顶部的「控件词汇表」）：
+
+| 规则 | 做法 |
+| --- | --- |
+| 弹窗外壳 | 全部 `decorations: false`，统一走 `dialog_shell()`：自绘标题栏（整条是拖动区，右侧只有 `✕`）、共用 12px 圆角卡片，外加和主界面同一套 `resize_borders()` 缩放手柄 |
+| 按钮顺序 | `dialog_footer()`：**取消/关闭在左，主操作在右**，整条贴右边缘 |
+| 主次权重 | 每个界面只有一个 `Primary`（添加 / 安装 / 添加源 / 保存）；其余是 `Plain`（`button::secondary`），不再是每个按钮都长得像主按钮 |
+| 危险操作 | `Danger` 只把**文字**染红（卸载 / 删除 / 退出应用），不整块染红 —— 列表里每行都有删除按钮，满屏红块反而看不出危险 |
+| 尺寸 | 动作按钮 12 号字 / 内边距 `[5, 14]`；卡片内小按钮 11 号字 / `[3, 10]`；窗口控制符号 13 号字 / 内边距 `4` |
+| 语言 | 界面文案一律中文，不再混 `Save` / `Cancel` / `no plugin selected` |
+| 位置 | 按钮条贴窗口底部（中间留弹性空白），不跟着表单内容上下浮 |
+
 **面板不提供关闭/最小化**：它是主界面打开的附属窗口，挂载与取下都由主界面负责（“面板是挂上去的
 插件”），面板上只保留与其内容相关的操作。面板窗口 `decorations: false`，本来就没有系统标题栏；
 主界面则有自己的 `—` / `✕`，并提供批量操作：
@@ -190,7 +207,7 @@ GitHub API 匿名只有 **60 次/小时**，超了返回 403。错误信息会�
 | 标题栏拖动 | header 整体是拖动区（`window::drag`；Windows 走增量 `window::move_to`） |
 | 双击标题栏最大化 | header 双击 / `▢` 按钮 → `window::is_maximized` + `window::maximize` |
 | `— / ▢ / ✕` | header 自绘；✕ 永远 `iced::exit()` |
-| 边框缩放 | `resize_borders()` 沿四边四角铺透明 `mouse_area` 条，主界面与面板共用 |
+| 边框缩放 | `resize_borders()` 沿四边四角铺透明 `mouse_area` 条，主界面、弹窗与面板共用 |
 | Aero Snap、`Alt+Space` 系统菜单 | **未实现**：要接 `WM_NCCALCSIZE` / `WM_SYSCOMMAND`，winit 没有钩子 |
 
 实现细节：
@@ -506,6 +523,11 @@ RUST_LOG=panel_host=debug cargo run
 - **面板没有投影**：`container::Style::shadow` 画的是与窗口同尺寸的矩形偏移阴影，
   圆角（14px）比模糊半径小，四个角会露出方形的阴影块 —— 面板背景不加 `shadow`，
   也不给面板加任何宿主控件（标题行只用来拖动）。
+- **只有一套控件语言**：所有窗口（主界面 + 四个弹窗 + 面板）都是 `decorations: false`，
+  按钮尺寸、权重、顺序、对齐只在 `renderer.rs` 的「控件词汇表」里定义一次
+  （`action` / `small_action` / `dialog_footer` / `dialog_shell` / `window_control`）。
+  不要在界面代码里再手写 `button(text(..).size(..)).padding(..)`，那正是以前
+  「确认一会儿在左一会儿在右、弹窗一半带系统标题栏」的来源。
 - **插件隔离**（已实现，见 `src/runtime.rs`）：每次调度新建 `Store`，用 `StoreLimits`、
   `set_fuel`、`set_epoch_deadline` 三重限制约束单次 `render`，绝不跨调用复用实例。
 

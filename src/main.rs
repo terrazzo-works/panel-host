@@ -65,6 +65,16 @@ const PANEL_MIN_SIZE: Size = Size {
     height: 140.0,
 };
 
+/// Minimum inner size of every dialog window (添加插件 / 添加面板 / 添加源 /
+/// 插件设置).
+///
+/// 四个弹窗以前各写各的下限，窗口缩到一半就露馅。既然它们现在共用同一个外壳，
+/// 下限也只有一个。
+const DIALOG_MIN_SIZE: Size = Size {
+    width: 380.0,
+    height: 280.0,
+};
+
 /// 面板窗口的 application_id（Wayland 的 app_id / X11 的 WM_CLASS）。
 ///
 /// 和主界面分开，是为了让合成器的窗口规则能只针对面板 —— Wayland 下这是把面板
@@ -389,6 +399,10 @@ pub enum Message {
     DragMain(window::Id),
     /// Resize the main window from its bottom-right handle.
     ResizeMain(window::Id, Direction),
+    /// Move a dialog window by its own title bar (dialogs are decoration-less too).
+    DragDialog(window::Id),
+    /// Resize a dialog window from one of its edge handles.
+    ResizeDialog(window::Id, Direction),
     /// One pointer sample while a manual move or resize is in flight.
     PointerTick,
     /// The compositor reported a window position (start of a manual move).
@@ -916,6 +930,10 @@ impl App {
             Message::ResizeMain(window, direction) => {
                 self.begin_resize(window, direction, MAIN_MIN_SIZE)
             }
+            Message::DragDialog(window) => self.begin_drag(window),
+            Message::ResizeDialog(window, direction) => {
+                self.begin_resize(window, direction, DIALOG_MIN_SIZE)
+            }
             Message::ResizeOrigin(size) => {
                 if let Some(resize) = self.resize.as_mut() {
                     resize.size = Some(size);
@@ -1131,8 +1149,10 @@ impl App {
 
         let popup = window::Settings {
             size: Size::new(460.0, 540.0),
-            min_size: Some(Size::new(380.0, 320.0)),
-            decorations: true,
+            min_size: Some(DIALOG_MIN_SIZE),
+            // 弹窗也自绘标题栏：主界面已经是无边框的，弹窗再套一层系统栏，
+            // 标题字号、✕ 的位置、能不能拖动就都有两套说法。
+            decorations: false,
             transparent: true,
             resizable: true,
             level: Level::Normal,
@@ -1646,8 +1666,8 @@ impl App {
 
         let settings = window::Settings {
             size: Size::new(600.0, 460.0),
-            min_size: Some(Size::new(480.0, 380.0)),
-            decorations: true,
+            min_size: Some(DIALOG_MIN_SIZE),
+            decorations: false,
             transparent: true,
             resizable: true,
             level: Level::Normal,
@@ -1671,8 +1691,8 @@ impl App {
 
         let settings = window::Settings {
             size: Size::new(440.0, 340.0),
-            min_size: Some(Size::new(360.0, 260.0)),
-            decorations: true,
+            min_size: Some(DIALOG_MIN_SIZE),
+            decorations: false,
             transparent: true,
             resizable: true,
             level: Level::Normal,
@@ -1888,8 +1908,8 @@ impl App {
 
         let settings = window::Settings {
             size: Size::new(600.0, 320.0),
-            min_size: Some(Size::new(480.0, 300.0)),
-            decorations: true,
+            min_size: Some(DIALOG_MIN_SIZE),
+            decorations: false,
             transparent: true,
             resizable: true,
             level: Level::Normal,
