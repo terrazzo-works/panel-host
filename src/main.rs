@@ -19,6 +19,7 @@ mod renderer;
 mod runtime;
 mod scheduler;
 mod settings;
+mod tray;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -95,8 +96,6 @@ pub struct App {
     pub settings: Option<window::Id>,
     /// Panel id -> its mounted desktop window.
     pub mounted: Vec<(String, window::Id)>,
-    /// Desktop panels currently in edit mode (drag / resize / opacity).
-    pub editing: Vec<window::Id>,
     /// 面板: the plugins hung on the desktop, each with its own window.
     pub panels: PanelsConfig,
     /// Registered panel kinds. Extending the host with a new panel type means
@@ -113,8 +112,6 @@ pub struct App {
     pub install_error: Option<String>,
     /// 添加面板 dialog: picking a kind is a decision, not a list entry.
     pub panel_dialog: Option<window::Id>,
-    /// Panels the pointer is inside. The edit affordance only shows up on hover.
-    pub hovered: Vec<window::Id>,
     /// Plugin index awaiting a second click before it is deleted from disk.
     pub uninstalling: Option<usize>,
     /// Rotation cursor per panel.
@@ -126,6 +123,8 @@ pub struct App {
     inbox: Arc<Mutex<Vec<JobResult>>>,
     /// Host-level preferences: autostart, silent start and close behaviour.
     pub prefs: prefs::HostPrefs,
+    /// 右下角的系统栏图标，只在于关闭行为需要它时存在。
+    tray: Option<tray::Tray>,
     /// A window move in flight, tracked by hand on platforms whose native move
     /// loop ignores decoration-less windows.
     drag: Option<WindowDrag>,
@@ -169,6 +168,8 @@ struct WindowResize {
     direction: Direction,
     cursor: Option<Point>,
     size: Option<Size>,
+    /// Outer position, needed when the west or north edge is dragged.
+    position: Option<Point>,
     min: Size,
 }
 
@@ -209,18 +210,18 @@ impl Tab {
 pub enum Message {
     Tick,
     Refresh,
-    ToggleEdit(window::Id),
     DragPanel(window::Id),
     ResizePanel(window::Id, Direction),
-    OpacityChanged(window::Id, f32),
+    /// Panel opacity, adjusted from the main window.
+    SetPanelOpacity(usize, f32),
+    /// Panel rotation interval, in seconds.
+    SetRotation(u64),
     ToggleMount(usize),
     TogglePanelPlugin(usize, String),
     /// Open / close the 添加面板 dialog window.
     OpenPanelDialog,
     ClosePanelDialog,
     CreatePanel(String),
-    /// Pointer entered or left a panel window (drives the hover-only edit button).
-    PanelHover(window::Id, bool),
     SetPanelKind(usize, String),
     /// Stacking order of a panel: 最上层 / 最下层.
     SetPanelLayer(usize, PanelLayer),
@@ -272,6 +273,8 @@ pub enum Message {
     DragOrigin(Option<Point>),
     /// The compositor reported a window size (start of a manual resize).
     ResizeOrigin(Size),
+    /// The compositor reported a window position (start of a manual resize).
+    MoveOrigin(Option<Point>),
     /// The left button came up: the manual move / resize is over.
     DragEnded,
     Quit,
@@ -340,7 +343,6 @@ impl App {
             main_window: None,
             settings: None,
             mounted: Vec::new(),
-            editing: Vec::new(),
             panels: panel_config,
             kinds: panels::Kinds::builtin(),
             tab: Tab::Panels,
@@ -354,13 +356,13 @@ impl App {
             prefs: prefs::load(),
             drag: None,
             resize: None,
+            tray: None,
             install_dialog: None,
             install_kind: InstallKind::Url,
             install_input: String::new(),
             installing: false,
             install_error: None,
             panel_dialog: None,
-            hovered: Vec::new(),
         };
         app.pump(now);
 
@@ -376,7 +378,10 @@ impl App {
         let manager = window::Settings {
             size: Size::new(960.0, 700.0),
             min_size: Some(Size::new(680.0, 440.0)),
-            decorations: !cfg!(windows),
+            // No system title bar on any platform: the in-app header is the
+            // title bar (and, on Linux/Wayland, the only one — a decorated
+            // window would show a second one next to it).
+            decorations: false,
             transparent: true,
             resizable: true,
             minimizable: true,
@@ -422,32 +427,21 @@ impl App {
                 self.drain(now);
                 self.pump(now);
                 self.rotate(now);
-                Task::none()
+                self.sync_tray()
             }
             Message::Refresh => {
                 self.scheduler.force_all(Instant::now());
                 Task::none()
             }
-            Message::ToggleEdit(window) => {
-                if let Some(position) = self.editing.iter().position(|id| *id == window) {
-                    self.editing.remove(position);
-                } else {
-                    self.editing.push(window);
-                }
+            Message::SetPanelOpacity(index, opacity) => self.set_panel_opacity(index, opacity),
+            Message::SetRotation(seconds) => {
+                self.panels.rotation_secs = seconds.clamp(3, 3600);
+                self.persist_panels();
                 Task::none()
             }
             Message::DragPanel(window) => self.begin_drag(window),
             Message::ResizePanel(window, direction) => {
                 self.begin_resize(window, direction, PANEL_MIN_SIZE)
-            }
-            Message::OpacityChanged(window, opacity) => {
-                if let Some(index) = self.panel_for_window(window) {
-                    if let Some(panel) = self.panels.panels.get_mut(index) {
-                        panel.opacity = opacity.clamp(PanelSpec::MIN_OPACITY, 1.0);
-                    }
-                    self.persist_panels();
-                }
-                Task::none()
             }
             Message::ToggleMount(index) => {
                 let mounted = self
@@ -530,15 +524,6 @@ impl App {
                     Some(window) => close_window(window),
                     None => Task::none(),
                 }
-            }
-            Message::PanelHover(window, inside) => {
-                let known = self.hovered.contains(&window);
-                match (inside, known) {
-                    (true, false) => self.hovered.push(window),
-                    (false, true) => self.hovered.retain(|id| *id != window),
-                    _ => {}
-                }
-                Task::none()
             }
             Message::CreatePanel(kind) => {
                 let name = format!("面板 {}", self.panels.panels.len() + 1);
@@ -645,6 +630,13 @@ impl App {
                 }
                 Task::none()
             }
+            Message::MoveOrigin(position) => {
+                if let Some(resize) = self.resize.as_mut() {
+                    resize.position = position;
+                    resize.cursor = None;
+                }
+                Task::none()
+            }
             Message::DragOrigin(position) => {
                 if let Some(drag) = self.drag.as_mut() {
                     drag.origin = position;
@@ -667,8 +659,7 @@ impl App {
                     // window without meaning to quit, so the preference is
                     // honoured here (the in-app ✕ always quits).
                     if self.prefs.close_minimizes {
-                        info!("main window minimized to the taskbar, panels stay mounted");
-                        return window::minimize(window, true);
+                        return self.hide_to_tray(window);
                     }
                     info!("main window closed, shutting down");
                     return exit();
@@ -696,8 +687,6 @@ impl App {
                         panel.mounted = false;
                     }
                     self.mounted.retain(|(_, id)| *id != window);
-                    self.editing.retain(|id| *id != window);
-                    self.hovered.retain(|id| *id != window);
                     self.persist_panels();
                     info!(?window, "panel window closed");
                 }
@@ -777,7 +766,6 @@ impl App {
         };
 
         self.mounted.retain(|(id, _)| *id != panel.id);
-        self.editing.retain(|id| *id != window);
         if let Some(slot) = self.panels.panels.get_mut(index) {
             slot.mounted = false;
         }
@@ -799,7 +787,6 @@ impl App {
         }
         if let Some(window) = window {
             self.mounted.retain(|(_, id)| *id != window);
-            self.editing.retain(|id| *id != window);
             self.persist_panels();
             return close_window(window);
         }
@@ -945,6 +932,52 @@ impl App {
         }
     }
 
+    /// Keeps the tray icon in step with the preference, and turns tray clicks
+    /// into "show the main window".
+    ///
+    /// The icon is created lazily from the tick rather than at boot: Windows
+    /// needs a message loop on the creating thread and macOS wants the main
+    /// thread's run loop already spinning, and by the first tick both are true.
+    fn sync_tray(&mut self) -> Task<Message> {
+        if self.prefs.close_minimizes {
+            if self.tray.is_none() {
+                match tray::install("Terrazzo Panel · 点击回到主界面") {
+                    Ok(tray) => {
+                        self.tray = Some(tray);
+                        info!("tray icon installed");
+                    }
+                    Err(err) => warn!(%err, "tray icon unavailable, falling back to the taskbar"),
+                }
+            }
+        } else if self.tray.take().is_some() {
+            info!("tray icon removed");
+        }
+
+        if tray::drain().is_empty() {
+            return Task::none();
+        }
+
+        match self.main_window {
+            Some(window) => Task::batch([
+                window::set_mode(window, Mode::Windowed),
+                window::minimize(window, false),
+                window::gain_focus(window),
+            ]),
+            None => Task::none(),
+        }
+    }
+
+    /// ✕ 收进右下角：没有托盘时退回到任务栏，否则用户就找不到窗口了。
+    fn hide_to_tray(&mut self, window: window::Id) -> Task<Message> {
+        if self.tray.is_some() {
+            info!("main window hidden to the tray, panels stay mounted");
+            return window::set_mode(window, Mode::Hidden);
+        }
+
+        info!("main window minimized to the taskbar (no tray icon), panels stay mounted");
+        window::minimize(window, true)
+    }
+
     /// The palette every window uses. `None` lets iced resolve the desktop's own
     /// light/dark preference, which is what 跟随系统 means.
     fn iced_theme(&self) -> Option<Theme> {
@@ -1011,9 +1044,13 @@ impl App {
             direction,
             cursor: None,
             size: None,
+            position: None,
             min,
         });
-        window::size(window).map(Message::ResizeOrigin)
+        Task::batch([
+            window::size(window).map(Message::ResizeOrigin),
+            window::position(window).map(Message::MoveOrigin),
+        ])
     }
 
     /// One pointer sample: a move, a resize, or nothing.
@@ -1037,23 +1074,79 @@ impl App {
             return Task::none();
         };
 
+        let Some(origin) = resize.position else {
+            return Task::none();
+        };
+
         let delta = position - previous;
-        let mut next = size;
-        if matches!(
+        let west = matches!(
+            resize.direction,
+            Direction::West | Direction::NorthWest | Direction::SouthWest
+        );
+        let east = matches!(
             resize.direction,
             Direction::East | Direction::NorthEast | Direction::SouthEast
-        ) {
-            next.width = (size.width + delta.x).max(resize.min.width);
-        }
-        if matches!(
+        );
+        let north = matches!(
+            resize.direction,
+            Direction::North | Direction::NorthEast | Direction::NorthWest
+        );
+        let south = matches!(
             resize.direction,
             Direction::South | Direction::SouthEast | Direction::SouthWest
-        ) {
-            next.height = (size.height + delta.y).max(resize.min.height);
+        );
+
+        let mut width = size.width;
+        let mut height = size.height;
+        let mut x = origin.x;
+        let mut y = origin.y;
+
+        if west {
+            width -= delta.x;
+            x += delta.x;
+        } else if east {
+            width += delta.x;
+        }
+        if north {
+            height -= delta.y;
+            y += delta.y;
+        } else if south {
+            height += delta.y;
         }
 
-        resize.size = Some(next);
-        window::resize(resize.window, next)
+        // Dragging past the minimum stops at the minimum instead of letting the
+        // far edge slide inwards.
+        if width < resize.min.width {
+            if west {
+                x += resize.min.width - width;
+            }
+            width = resize.min.width;
+        }
+        if height < resize.min.height {
+            if north {
+                y += resize.min.height - height;
+            }
+            height = resize.min.height;
+        }
+
+        let next_size = Size::new(width, height);
+        let next_position = Point::new(x, y);
+        resize.size = Some(next_size);
+        resize.position = Some(next_position);
+        Task::batch([
+            window::resize(resize.window, next_size),
+            window::move_to(resize.window, next_position),
+        ])
+    }
+
+    /// Panel opacity lives in the main window now: the panel itself only shows
+    /// content, so nothing on the desktop surface needs an edit mode.
+    fn set_panel_opacity(&mut self, index: usize, opacity: f32) -> Task<Message> {
+        if let Some(panel) = self.panels.panels.get_mut(index) {
+            panel.opacity = opacity.clamp(PanelSpec::MIN_OPACITY, 1.0);
+        }
+        self.persist_panels();
+        Task::none()
     }
 
     /// Hides or re-shows every mounted panel without changing `mounted`.
@@ -1081,7 +1174,6 @@ impl App {
         for panel in &mut self.panels.panels {
             panel.mounted = false;
         }
-        self.editing.clear();
         self.persist_panels();
         info!(count = windows.len(), "all panels unmounted");
         Task::batch(windows.into_iter().map(close_window::<Message>))

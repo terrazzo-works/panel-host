@@ -4,10 +4,11 @@
 //! into the layout code and the layout code never leaks into the runtime.
 
 use iced::widget::{
-    button, column, container, mouse_area, row, scrollable, slider, text, text_input, Column, Row,
+    button, column, container, mouse_area, row, scrollable, slider, text, text_input, tooltip,
+    Column, Row,
 };
 use iced::window::{self, Direction};
-use iced::{Border, Color, Element, Length, Shadow, Theme};
+use iced::{Alignment, Border, Color, Element, Length, Shadow, Theme};
 
 use crate::panels::{PanelLayer, PanelSpec};
 use crate::runtime::{Align, BadgeStatus, Layout, Node, Ui};
@@ -152,22 +153,18 @@ fn main_view(app: &App) -> Element<'_, Message> {
         Tab::Settings => settings_tab(app),
     };
 
-    let mut content = column![main_header(app), tab_bar(app), body]
+    let content = column![main_header(app), tab_bar(app), body]
         .spacing(10)
         .width(Length::Fill)
         .height(Length::Fill);
 
-    if let Some(window) = app.main_window {
-        content = content.push(
-            row![
-                container("").width(Length::Fill),
-                resize_handle("◢", Message::ResizeMain(window, Direction::SouthEast)),
-            ]
-            .width(Length::Fill),
-        );
+    let card = popup_card(content.into());
+    match app.main_window {
+        Some(window) => resize_borders(card, move |direction| {
+            Message::ResizeMain(window, direction)
+        }),
+        None => card,
     }
-
-    popup_card(content.into())
 }
 
 /// Tab switcher with a live count per tab.
@@ -219,6 +216,22 @@ fn plugin_tab(app: &App) -> Element<'_, Message> {
 fn panel_tab(app: &App) -> Element<'_, Message> {
     column![
         scrollable(panel_list(app)).height(Length::Fill),
+        setting_row(
+            "轮换间隔",
+            "轮播类面板每隔多少秒换成下一个插件；堆叠类面板不受影响。",
+            row![
+                slider(3.0..=600.0, app.panels.rotation_secs as f32, |seconds| {
+                    Message::SetRotation(seconds.round() as u64)
+                },)
+                .width(220.0),
+                text(format!("{}s", app.panels.rotation_secs))
+                    .size(11)
+                    .style(muted_text),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into(),
+        ),
         row![
             button(text("添加面板").size(12))
                 .on_press(Message::OpenPanelDialog)
@@ -370,14 +383,19 @@ fn settings_tab(app: &App) -> Element<'_, Message> {
     let appearance = container(
         column![
             text("外观").size(14),
-            row![
-                theme_button(app, prefs::ThemeMode::Light),
-                theme_button(app, prefs::ThemeMode::Dark),
-                theme_button(app, prefs::ThemeMode::System),
-            ]
-            .spacing(8)
-            .align_y(iced::Alignment::Center),
-            hint("主界面和所有面板一起切换；跟随系统由桌面的深色模式决定"),
+            setting_row(
+                "主题",
+                "白天 / 夜晚 / 跟随系统。主界面和所有面板一起切换；跟随系统由桌面的深色模式决定。",
+                Element::from(
+                    row![
+                        theme_button(app, prefs::ThemeMode::Light),
+                        theme_button(app, prefs::ThemeMode::Dark),
+                        theme_button(app, prefs::ThemeMode::System),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                ),
+            ),
         ]
         .spacing(8),
     )
@@ -388,19 +406,24 @@ fn settings_tab(app: &App) -> Element<'_, Message> {
     let startup = container(
         column![
             text("启动").size(14),
-            row![
+            setting_row(
+                "开机启动",
+                "写入 autostart 目录里的 Desktop Entry（Exec 指向当前可执行文件）；再点一次删除该文件。",
                 toggle(
-                    format!("{}开机启动", mark(app.prefs.autostart)),
+                    format!("{}开关", mark(app.prefs.autostart)),
                     Message::ToggleAutostart
-                ),
+                )
+                .into(),
+            ),
+            setting_row(
+                "静默启动",
+                "启动后主界面直接收进系统栏，只把已挂载的面板弹出来。",
                 toggle(
-                    format!("{}启动时最小化（静默）", mark(app.prefs.start_minimized)),
+                    format!("{}开关", mark(app.prefs.start_minimized)),
                     Message::ToggleStartMinimized
-                ),
-            ]
-            .spacing(8)
-            .align_y(iced::Alignment::Center),
-            hint("开机启动写入 autostart 目录；静默启动只弹出面板，主界面直接收进系统栏"),
+                )
+                .into(),
+            ),
         ]
         .spacing(8),
     )
@@ -411,17 +434,16 @@ fn settings_tab(app: &App) -> Element<'_, Message> {
     let close = container(
         column![
             text("关闭").size(14),
-            row![toggle(
-                format!("{}✕ 只最小化到系统栏", mark(app.prefs.close_minimizes)),
-                Message::ToggleCloseMinimizes
-            )]
-            .spacing(8)
-            .align_y(iced::Alignment::Center),
-            hint(if app.prefs.close_minimizes {
-                "标题栏 ✕ / Alt+F4 只把主界面收进系统栏，面板继续挂着；标题右侧的 ✕ 按钮仍然直接退出"
-            } else {
-                "关闭即退出整个程序（面板一起关）；打开开关后改为只最小化"
-            }),
+            setting_row(
+                "✕ 收进右下角",
+                "开启后，标题栏 ✕ / Alt+F4 只把主界面收进右下角的系统栏图标，面板继续挂着；\
+                 主界面里的 ✕ 按钮仍然直接退出。托盘不可用时退回最小化到任务栏。",
+                toggle(
+                    format!("{}开关", mark(app.prefs.close_minimizes)),
+                    Message::ToggleCloseMinimizes
+                )
+                .into(),
+            ),
         ]
         .spacing(8),
     )
@@ -453,6 +475,37 @@ fn settings_tab(app: &App) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
+}
+
+/// 一行设置：标签、`?`、然后是控件。
+///
+/// 说明文字平时不占版面，鼠标移到 `?` 上才出现。
+fn setting_row<'a>(
+    label: &'a str,
+    help: &'static str,
+    control: Element<'a, Message>,
+) -> Element<'a, Message> {
+    row![
+        text(label).size(12),
+        help_dot(help),
+        container("").width(Length::Fill),
+        control,
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// `?` 后面跟着说明：悬停才出现。
+fn help_dot(help: &'static str) -> Element<'static, Message> {
+    tooltip(
+        text("?").size(11).style(muted_text),
+        text(help).size(10),
+        tooltip::Position::Top,
+    )
+    .gap(6)
+    .padding(6)
+    .into()
 }
 
 /// One of 白天 / 夜晚 / 跟随系统: the active choice is filled, the others plain.
@@ -589,6 +642,22 @@ fn panel_list(app: &App) -> Element<'_, Message> {
                     .align_y(iced::Alignment::Center),
                     kind_chips(app, index, &panel.kind),
                     layer_chips(index, panel.layer),
+                    setting_row(
+                        "透明度",
+                        "面板窗口的不透明度。面板本身不再提供调色板，所有调节都在这里。",
+                        row![
+                            slider(PanelSpec::MIN_OPACITY..=1.0, panel.opacity, move |value| {
+                                Message::SetPanelOpacity(index, value)
+                            },)
+                            .width(160.0),
+                            text(format!("{:.0}%", panel.opacity * 100.0))
+                                .size(11)
+                                .style(muted_text),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center)
+                        .into(),
+                    ),
                     chips,
                 ]
                 .spacing(8)
@@ -650,12 +719,14 @@ fn kind_chips<'a>(app: &'a App, index: usize, current: &str) -> Element<'a, Mess
 }
 
 /// A mounted desktop panel: borderless, transparent, always on top.
+///
+/// The surface is content only — nothing to configure here. Moving lives on the
+/// title row, resizing on the window border, and opacity in the main window.
 fn panel_window(app: &App, index: usize, window: window::Id) -> Element<'_, Message> {
     let Some(panel) = app.panels.panels.get(index) else {
         return hint("面板不存在");
     };
 
-    let editing = app.editing.contains(&window);
     let plugins = app.panel_plugins(panel);
     let cursor = app.cursors.get(index).copied().unwrap_or(0);
     let shown = app.kinds.get(&panel.kind).visible(&plugins, cursor);
@@ -663,22 +734,16 @@ fn panel_window(app: &App, index: usize, window: window::Id) -> Element<'_, Mess
     let mut body = column![].spacing(8).width(Length::Fill);
 
     if shown.is_empty() {
-        body = body.push(hint("此面板还没有插件 · 在管理窗口里勾选"));
+        body = body.push(hint("此面板还没有插件 · 在主界面「面板」里勾选"));
     }
 
     for plugin in shown {
         body = body.push(plugin_section(app, plugin));
     }
 
-    let mut content = column![panel_header(app, index, window, editing)]
+    let content = column![panel_header(app, index, window)]
         .spacing(10)
-        .width(Length::Fill);
-
-    if editing {
-        content = content.push(edit_controls(panel, window));
-    }
-
-    let content = content
+        .width(Length::Fill)
         .push(body)
         .push(panel_footer(app, index))
         .width(Length::Fill)
@@ -707,12 +772,9 @@ fn panel_window(app: &App, index: usize, window: window::Id) -> Element<'_, Mess
         })
         .into();
 
-    // Hover tracking lives on the surface: the edit affordance only shows up
-    // while the pointer is inside the window, so a desktop panel stays clean.
-    mouse_area(surface)
-        .on_enter(Message::PanelHover(window, true))
-        .on_exit(Message::PanelHover(window, false))
-        .into()
+    resize_borders(surface, move |direction| {
+        Message::ResizePanel(window, direction)
+    })
 }
 
 fn hint(message: impl Into<String>) -> Element<'static, Message> {
@@ -911,12 +973,7 @@ fn status_tint(theme: &Theme, status: BadgeStatus) -> Color {
     Color::from_rgba(base.r, base.g, base.b, 0.14)
 }
 
-fn panel_header(
-    app: &App,
-    index: usize,
-    window: window::Id,
-    editing: bool,
-) -> Element<'_, Message> {
+fn panel_header(app: &App, index: usize, window: window::Id) -> Element<'_, Message> {
     let title = app
         .panels
         .panels
@@ -924,63 +981,129 @@ fn panel_header(
         .map(|panel| panel.name.clone())
         .unwrap_or_default();
 
-    // The edit button is an affordance, not furniture: it appears on hover (and
-    // stays put while editing) so a panel on the desktop looks like a widget and
-    // not like a toolbar.
-    let show_edit = editing || app.hovered.contains(&window);
-
-    // A panel only carries the actions that belong to the surface itself:
-    // refresh its data and enter edit mode. Mounting stays in the main window —
-    // the panel is opened by it, so it does not close or minimize itself.
-    let mut bar = row![
-        text(title).size(15),
-        container("").width(Length::Fill),
-        button(text("↻").size(13))
-            .on_press(Message::Refresh)
-            .padding(4),
-    ]
-    .spacing(6)
-    .align_y(iced::Alignment::Center);
-
-    if show_edit {
-        bar = bar.push(
-            button(text(if editing { "✓" } else { "✥" }).size(13))
-                .on_press(Message::ToggleEdit(window))
+    // The panel carries exactly one action of its own (refresh). Everything
+    // else — opacity, mounting, closing — is the main window's job, so no edit
+    // mode is needed here.
+    mouse_area(
+        row![
+            text(title).size(15),
+            container("").width(Length::Fill),
+            button(text("↻").size(13))
+                .on_press(Message::Refresh)
                 .padding(4),
-        );
-    }
-
-    // In edit mode the title bar is the drag handle — a separate "hold to drag"
-    // strip was both ugly and a second thing to hit.
-    match editing {
-        true => mouse_area(bar)
-            .on_press(Message::DragPanel(window))
-            .interaction(iced::mouse::Interaction::Grab)
-            .into(),
-        false => bar.into(),
-    }
-}
-
-fn edit_controls(panel: &PanelSpec, window: window::Id) -> Element<'_, Message> {
-    row![
-        text("透明度").size(11).style(muted_text),
-        slider(PanelSpec::MIN_OPACITY..=1.0, panel.opacity, move |value| {
-            Message::OpacityChanged(window, value)
-        })
-        .width(Length::Fill),
-        resize_handle("↔", Message::ResizePanel(window, Direction::East)),
-        resize_handle("↕", Message::ResizePanel(window, Direction::South)),
-        resize_handle("◢", Message::ResizePanel(window, Direction::SouthEast)),
-    ]
-    .spacing(8)
-    .align_y(iced::Alignment::Center)
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center),
+    )
+    .on_press(Message::DragPanel(window))
+    .interaction(iced::mouse::Interaction::Grab)
     .into()
 }
 
-fn resize_handle(label: &'static str, message: Message) -> Element<'static, Message> {
-    mouse_area(text(label).size(12).style(muted_text))
-        .on_press(message)
-        .into()
+/// Thickness of the invisible resize strips along a window's border.
+const RESIZE_EDGE: f32 = 6.0;
+/// Corners are a little fatter so they are easier to grab.
+const RESIZE_CORNER: f32 = 16.0;
+
+/// Adds the eight resize strips every decorated window gets for free.
+///
+/// A decoration-less window has no border for the window manager to grab, so the
+/// app draws one: thin `mouse_area` strips along every edge and corner that start
+/// the same resize the OS would.
+fn resize_borders<'a>(
+    content: Element<'a, Message>,
+    make: impl Fn(Direction) -> Message + Copy + 'a,
+) -> Element<'a, Message> {
+    let directions = [
+        Direction::North,
+        Direction::South,
+        Direction::West,
+        Direction::East,
+        Direction::NorthWest,
+        Direction::NorthEast,
+        Direction::SouthWest,
+        Direction::SouthEast,
+    ];
+
+    let mut stack = iced::widget::Stack::new().push(content);
+    for direction in directions {
+        stack = stack.push(resize_zone(direction, make(direction)));
+    }
+    stack.into()
+}
+
+fn resize_zone<'a>(direction: Direction, message: Message) -> Element<'a, Message> {
+    use iced::mouse::Interaction;
+
+    let (width, height, align_x, align_y, interaction) = match direction {
+        Direction::North => (
+            Length::Fill,
+            Length::Fixed(RESIZE_EDGE),
+            Alignment::Center,
+            Alignment::Start,
+            Interaction::ResizingVertically,
+        ),
+        Direction::South => (
+            Length::Fill,
+            Length::Fixed(RESIZE_EDGE),
+            Alignment::Center,
+            Alignment::End,
+            Interaction::ResizingVertically,
+        ),
+        Direction::West => (
+            Length::Fixed(RESIZE_EDGE),
+            Length::Fill,
+            Alignment::Start,
+            Alignment::Center,
+            Interaction::ResizingHorizontally,
+        ),
+        Direction::East => (
+            Length::Fixed(RESIZE_EDGE),
+            Length::Fill,
+            Alignment::End,
+            Alignment::Center,
+            Interaction::ResizingHorizontally,
+        ),
+        Direction::NorthWest => (
+            Length::Fixed(RESIZE_CORNER),
+            Length::Fixed(RESIZE_CORNER),
+            Alignment::Start,
+            Alignment::Start,
+            Interaction::ResizingDiagonallyUp,
+        ),
+        Direction::NorthEast => (
+            Length::Fixed(RESIZE_CORNER),
+            Length::Fixed(RESIZE_CORNER),
+            Alignment::End,
+            Alignment::Start,
+            Interaction::ResizingDiagonallyUp,
+        ),
+        Direction::SouthWest => (
+            Length::Fixed(RESIZE_CORNER),
+            Length::Fixed(RESIZE_CORNER),
+            Alignment::Start,
+            Alignment::End,
+            Interaction::ResizingDiagonallyDown,
+        ),
+        _ => (
+            Length::Fixed(RESIZE_CORNER),
+            Length::Fixed(RESIZE_CORNER),
+            Alignment::End,
+            Alignment::End,
+            Interaction::ResizingDiagonallyDown,
+        ),
+    };
+
+    container(
+        mouse_area(container("").width(width).height(height))
+            .on_press(message)
+            .interaction(interaction),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .align_x(align_x)
+    .align_y(align_y)
+    .into()
 }
 
 fn panel_footer(app: &App, index: usize) -> Element<'_, Message> {

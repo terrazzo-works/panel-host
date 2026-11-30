@@ -25,6 +25,8 @@ rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "t
 zip = { version = "2", default-features = false, features = ["deflate"] }
 tar = "0.4"
 flate2 = "1"
+# 关闭即收进右下角：ksni 是纯 Rust 的 StatusNotifierItem，Linux 上不需要 GTK。
+tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
 
 # HTTP 下载的 TLS 后端按目标选：
 # - aarch64 Windows：rustls 的 ring 后端要拿 clang 编汇编，而 cargo-xwin 给的
