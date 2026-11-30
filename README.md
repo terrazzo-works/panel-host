@@ -123,7 +123,7 @@ WIT 不支持递归类型，所以嵌套用**扁平 arena + 索引**表达：`ui
 | 外观 | **单选组**（白天 / 夜晚 / 跟随系统）。前两个直接给 iced 指定 `Theme::Light` / `Theme::Dark`；「跟随系统」返回 `None`，由 iced 按桌面深色模式自行解析。**主界面和所有面板同一个主题** |
 | 开机启动 | **开关**（`toggler`）：打开写入 `~/.config/autostart/terrazzo-panel.desktop`（`Exec=<当前可执行文件绝对路径>`，含空格自动加引号），关掉删除该文件。文件是否存在就是开关状态 |
 | 静默启动 | **开关**：主界面打开后立刻 `window::minimize(main, true)`，只弹出面板 |
-| ✕ 收进右下角 | **开关**：打开后应用内的 ✕ 与 `Alt+F4` 都改为 `window::set_mode(main, Mode::Hidden)`：主界面从任务栏消失，右下角出现托盘图标（`tray-icon`，Linux 走 KSNI，不需要 GTK），点一下回到主界面；面板继续挂着，进程不退。托盘创建失败时退回最小化到任务栏，免得窗口找不回来。真正退出用同一行的「退出应用」 |
+| ✕ 收进右下角 | **开关**：打开后应用内的 ✕ 与 `Alt+F4` 都改为 `window::set_mode(main, Mode::Hidden)`：主界面从任务栏消失，右下角出现托盘图标（`tray-icon`，Linux 走 KSNI，不需要 GTK），点一下回到主界面；面板继续挂着，进程不退。托盘创建失败时退回最小化到任务栏，免得窗口找不回来。真正退出用同一行的「退出应用」。**Wayland 例外**：winit 在那里 `set_visible` 是空实现（源码注释就是 `Not possible on Wayland`），`Mode::Hidden` 会静默失败——日志说已收进托盘、窗口却还在。所以在 Wayland 下改成**关闭**主窗口（进程和面板都留着），从托盘回来时按上次的尺寸重新开一个 |
 | 退出应用 | 无条件 `iced::exit()`：偏好开启时唯一的明确退出入口 |
 
 #### 窗口 chrome 与关闭请求（踩过的坑）

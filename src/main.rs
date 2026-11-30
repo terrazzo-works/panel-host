@@ -50,6 +50,12 @@ const MAIN_MIN_SIZE: Size = Size {
     height: 440.0,
 };
 
+/// Inner size the main window opens with.
+const MAIN_DEFAULT_SIZE: Size = Size {
+    width: 960.0,
+    height: 700.0,
+};
+
 /// Minimum inner size of a panel window.
 const PANEL_MIN_SIZE: Size = Size {
     width: 200.0,
@@ -126,6 +132,9 @@ pub struct App {
     /// 日志 tab 的尾巴：只拷贝最近几百行，靠 `logs_seen` 避免每帧重拷。
     pub logs: Vec<String>,
     logs_seen: u64,
+    /// Inner size of the main window, so closing and reopening it (Wayland has
+    /// no hide) does not reset it to the default.
+    main_size: Size,
     next_rotation: Instant,
     configs: BTreeMap<String, BTreeMap<String, String>>,
     runtime: Arc<Runtime>,
@@ -390,6 +399,7 @@ impl App {
             editing: Vec::new(),
             logs: Vec::new(),
             logs_seen: 0,
+            main_size: MAIN_DEFAULT_SIZE,
         };
         app.pump(now);
 
@@ -402,21 +412,7 @@ impl App {
         // default, iced closes the window itself as soon as the close request
         // arrives, which would leave a running process with no window at all
         // and no taskbar button to come back to.
-        let manager = window::Settings {
-            size: Size::new(960.0, 700.0),
-            min_size: Some(Size::new(680.0, 440.0)),
-            // No system title bar on any platform: the in-app header is the
-            // title bar (and, on Linux/Wayland, the only one — a decorated
-            // window would show a second one next to it).
-            decorations: false,
-            transparent: true,
-            resizable: true,
-            minimizable: true,
-            closeable: true,
-            level: Level::Normal,
-            exit_on_close_request: false,
-            ..window::Settings::default()
-        };
+        let manager = app.main_settings();
         let (main_id, open_main) = window::open(manager);
         app.main_window = Some(main_id);
         info!(
@@ -612,6 +608,13 @@ impl App {
                 Task::none()
             }
             Message::Geometry(window, position, size) => {
+                if Some(window) == self.main_window {
+                    if let Some(size) = size {
+                        self.main_size = size;
+                    }
+                    return Task::none();
+                }
+
                 if let Some(index) = self.panel_for_window(window) {
                     if let Some(panel) = self.panels.panels.get_mut(index) {
                         if let Some(size) = size {
@@ -1068,20 +1071,61 @@ impl App {
     }
 
     /// Brings the main window back from the tray (or from a minimized state).
-    fn show_main(&self) -> Task<Message> {
-        match self.main_window {
-            Some(window) => Task::batch([
-                window::set_mode(window, Mode::Windowed),
-                window::minimize(window, false),
-                window::gain_focus(window),
-            ]),
-            None => Task::none(),
+    ///
+    /// On Wayland the window was destroyed rather than hidden, so "coming back"
+    /// means opening a fresh one — the daemon keeps running with just the
+    /// panels, which is exactly the point of hiding.
+    fn show_main(&mut self) -> Task<Message> {
+        let Some(window) = self.main_window else {
+            let (id, open) = window::open(self.main_settings());
+            self.main_window = Some(id);
+            info!(?id, "main window reopened");
+            return open.map(|_| Message::Tick);
+        };
+
+        Task::batch([
+            window::set_mode(window, Mode::Windowed),
+            window::minimize(window, false),
+            window::gain_focus(window),
+        ])
+    }
+
+    /// The main window's settings, shared by boot and by "reopen from the tray".
+    ///
+    /// No system title bar on any platform: the in-app header is the title bar
+    /// (and, on Linux/Wayland, the only one — a decorated window would show a
+    /// second one next to it). `exit_on_close_request: false` is essential: with
+    /// the default, iced closes the window itself as soon as the close request
+    /// arrives, which would leave a running process with no window at all and no
+    /// taskbar button to come back to.
+    fn main_settings(&self) -> window::Settings {
+        window::Settings {
+            size: self.main_size,
+            min_size: Some(MAIN_MIN_SIZE),
+            decorations: false,
+            transparent: true,
+            resizable: true,
+            minimizable: true,
+            closeable: true,
+            level: Level::Normal,
+            exit_on_close_request: false,
+            ..window::Settings::default()
         }
     }
 
     /// ✕ 收进右下角：没有托盘时退回到任务栏，否则用户就找不到窗口了。
     fn hide_to_tray(&mut self, window: window::Id) -> Task<Message> {
         if self.tray.is_some() {
+            // Wayland 没有“隐藏一个 toplevel”的请求：winit 的 `set_visible` 在那里
+            // 是空实现（`Not possible on Wayland`），`Mode::Hidden` 会静默失败——
+            // 日志说已经收进托盘，窗口却还在屏幕上，这正是之前看到的现象。
+            // 唯一能真正从任务栏消失的办法是销毁窗口，回来时再开一个。
+            if wayland_session() {
+                self.main_window = None;
+                info!("main window closed to the tray (Wayland cannot hide), panels stay mounted");
+                return window::close(window);
+            }
+
             info!("main window hidden to the tray, panels stay mounted");
             return window::set_mode(window, Mode::Hidden);
         }
@@ -1304,7 +1348,36 @@ impl App {
     ///
     /// Re-showing also clears the minimized flag: a window that was minimized by
     /// the session (or by an earlier build) would otherwise stay in the taskbar.
+    ///
+    /// Wayland cannot hide a toplevel at all (`set_visible` is a no-op there), so
+    /// hiding means closing the panel windows and showing means mounting them
+    /// again — `mounted` stays true throughout, so the state is the same.
     fn set_panels_hidden(&mut self, hidden: bool) -> Task<Message> {
+        if wayland_session() {
+            if hidden {
+                let windows: Vec<window::Id> = self.mounted.drain(..).map(|(_, w)| w).collect();
+                self.editing.clear();
+                info!(count = windows.len(), "panels hidden (closed)");
+                return Task::batch(windows.into_iter().map(close_window::<Message>));
+            }
+
+            let indexes: Vec<usize> = self
+                .panels
+                .panels
+                .iter()
+                .enumerate()
+                .filter(|(_, panel)| panel.mounted)
+                .map(|(index, _)| index)
+                .collect();
+            info!(count = indexes.len(), "panels shown (remounted)");
+            return Task::batch(
+                indexes
+                    .into_iter()
+                    .map(|index| self.mount_panel(index))
+                    .collect::<Vec<_>>(),
+            );
+        }
+
         let windows: Vec<window::Id> = self.mounted.iter().map(|(_, window)| *window).collect();
         let mut tasks = Vec::with_capacity(windows.len());
         for window in windows {
@@ -1657,6 +1730,15 @@ impl App {
 fn logical(physical: Point, scale: f32) -> Point {
     let scale = if scale > 0.0 { scale } else { 1.0 };
     Point::new(physical.x / scale, physical.y / scale)
+}
+
+/// 当前会话走 Wayland 吗？
+///
+/// 用环境变量判断而不是"试着做一下再看有没有生效"：winit 自己就是按
+/// `WAYLAND_DISPLAY` 在这些后端之间选的，而 Wayland 与 X11 在"隐藏窗口"这件事上
+/// 的能力差别是硬性的（Wayland 根本没有这个请求），提前知道才能选对做法。
+fn wayland_session() -> bool {
+    cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some()
 }
 
 /// Window position after one cursor sample of a manual move.
