@@ -156,8 +156,8 @@ pub struct App {
     /// 刷新/安装的结果文字（成功和失败都写这里）。
     pub source_status: Option<String>,
     pub source_busy: bool,
-    /// 正在安装的条目（源下标、条目下标）。
-    pub source_installing: Option<(usize, usize)>,
+    /// 安装对话框里「从源安装」当前选中的条目。
+    pub source_pick: Option<SourcePick>,
     /// Inner size of the main window, so closing and reopening it (Wayland has
     /// no hide) does not reset it to the default.
     main_size: Size,
@@ -184,22 +184,44 @@ pub enum InstallKind {
     Url,
     Directory,
     Archive,
+    /// 从订阅的插件源里挑一个装。
+    Source,
 }
 
 impl InstallKind {
-    pub const ALL: [Self; 3] = [Self::Url, Self::Directory, Self::Archive];
+    pub const ALL: [Self; 4] = [Self::Url, Self::Directory, Self::Archive, Self::Source];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Url => "链接",
             Self::Directory => "目录",
             Self::Archive => "压缩包",
+            Self::Source => "源",
         }
     }
 
     /// Only the on-disk kinds can be filled in with a file picker.
     pub fn pickable(self) -> bool {
-        !matches!(self, Self::Url)
+        matches!(self, Self::Directory | Self::Archive)
+    }
+
+    /// 需要手填输入框（「源」是从列表里选，不要输入框）。
+    pub fn needs_input(self) -> bool {
+        !matches!(self, Self::Source)
+    }
+}
+
+/// 安装对话框里「从源安装」的一个候选。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourcePick {
+    pub source: usize,
+    pub entry: usize,
+    pub label: String,
+}
+
+impl std::fmt::Display for SourcePick {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.label)
     }
 }
 
@@ -325,8 +347,8 @@ pub enum Message {
     ToggleSource(usize),
     RefreshSources,
     SourcesRefreshed(Vec<RefreshOutcome>),
-    InstallFromSource(usize, usize),
-    SourceInstallFinished(Result<String, String>),
+    /// 安装对话框里选了一个源条目。
+    PickSourcePlugin(SourcePick),
     /// Open / close the 添加插件 dialog window.
     OpenInstallDialog,
     CloseInstallDialog,
@@ -493,7 +515,7 @@ impl App {
             source_input: String::new(),
             source_status: None,
             source_busy: false,
-            source_installing: None,
+            source_pick: None,
             main_size: MAIN_DEFAULT_SIZE,
         };
         app.pump(now);
@@ -602,20 +624,8 @@ impl App {
             }
             Message::RefreshSources => self.refresh_sources(),
             Message::SourcesRefreshed(results) => self.apply_refreshed_sources(results),
-            Message::InstallFromSource(source, entry) => self.install_from_source(source, entry),
-            Message::SourceInstallFinished(outcome) => {
-                self.source_installing = None;
-                match outcome {
-                    Ok(id) => {
-                        info!(plugin = id, "plugin installed from a source");
-                        self.source_status = Some(format!("已安装 {id}"));
-                        self.rescan_plugins();
-                    }
-                    Err(err) => {
-                        warn!(%err, "install from source failed");
-                        self.source_status = Some(format!("安装失败：{err}"));
-                    }
-                }
+            Message::PickSourcePlugin(pick) => {
+                self.source_pick = Some(pick);
                 Task::none()
             }
             Message::UpdateChecked(Ok(checked)) => {
@@ -1702,12 +1712,18 @@ impl App {
     /// Kicks off the install off the UI thread: downloading and unpacking are
     /// both slow and both can fail, and neither may freeze the window.
     fn start_install(&mut self) -> Task<Message> {
+        if self.install_kind == InstallKind::Source {
+            return self.install_picked_source();
+        }
+
         let input = self.install_input.trim().to_owned();
         if input.is_empty() {
             self.install_error = Some(match self.install_kind {
                 InstallKind::Url => "先粘贴一个 http(s) 下载地址".to_owned(),
                 InstallKind::Directory => "先选择插件目录".to_owned(),
                 InstallKind::Archive => "先选择插件压缩包".to_owned(),
+                // 「源」在这一步之前已经分流到 install_picked_source。
+                InstallKind::Source => "先在上面选一个插件".to_owned(),
             });
             return Task::none();
         }
@@ -1716,6 +1732,8 @@ impl App {
             InstallKind::Url => install::Source::Url(input),
             InstallKind::Directory => install::Source::Directory(PathBuf::from(input)),
             InstallKind::Archive => install::Source::Archive(PathBuf::from(input)),
+            // 上面已经把 Source 分流到 install_picked_source。
+            InstallKind::Source => unreachable!("from-source installs take the other path"),
         };
         let root = manifest::default_plugin_root();
         self.installing = true;
@@ -1725,6 +1743,44 @@ impl App {
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || install::install(&source, &root))
+                    .await
+                    .map_err(|err| format!("安装线程异常：{err}"))?
+                    .map_err(|err| format!("{err:#}"))
+            },
+            Message::InstallFinished,
+        )
+    }
+
+    /// 「从源安装」：和手工安装走同一个安装函数，只是来源是索引里的下载地址。
+    fn install_picked_source(&mut self) -> Task<Message> {
+        let Some(pick) = self.source_pick.clone() else {
+            self.install_error = Some("先在上面选一个插件".to_owned());
+            return Task::none();
+        };
+
+        let Some(item) = self
+            .sources
+            .sources
+            .get(pick.source)
+            .and_then(|source| source.plugins.get(pick.entry))
+            .cloned()
+        else {
+            self.install_error = Some("这个源里已经没有这个插件了，刷新一下源再试".to_owned());
+            return Task::none();
+        };
+
+        let root = manifest::default_plugin_root();
+        self.installing = true;
+        self.install_error = None;
+        info!(
+            plugin = item.id,
+            url = item.download,
+            "installing plugin from a source"
+        );
+
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || sources::install_entry(&item, &root))
                     .await
                     .map_err(|err| format!("安装线程异常：{err}"))?
                     .map_err(|err| format!("{err:#}"))
@@ -1871,6 +1927,42 @@ impl App {
         Task::batch([close, self.refresh_sources()])
     }
 
+    /// 源里可以安装的插件，给安装对话框的「源」下拉框用。
+    ///
+    /// 已安装的也列出来并标注：装过的东西仍然要看得到，否则"我明明订阅了却看不见"
+    /// 比"重复安装"更让人困惑。
+    pub fn source_options(&self) -> Vec<SourcePick> {
+        let installed = self.installed_ids();
+
+        self.sources
+            .entries()
+            .map(|(source, entry, item)| {
+                let mut label = format!("{} {}", item.label(), item.version());
+                if let Some(name) = &self.sources.sources[source].name {
+                    label.push_str(&format!(" · {name}"));
+                }
+                if installed.contains(&item.id) {
+                    label.push_str(" · 已安装");
+                }
+
+                SourcePick {
+                    source,
+                    entry,
+                    label,
+                }
+            })
+            .collect()
+    }
+
+    /// 已安装插件的 id 集合。
+    pub fn installed_ids(&self) -> Vec<String> {
+        self.scheduler
+            .slots()
+            .iter()
+            .map(|slot| slot.id().to_owned())
+            .collect()
+    }
+
     /// 并发刷新所有启用的源（每个源一次 HTTP，一起丢给阻塞线程池）。
     fn refresh_sources(&mut self) -> Task<Message> {
         if self.source_busy {
@@ -1947,43 +2039,6 @@ impl App {
         });
 
         Task::none()
-    }
-
-    /// 从源里的某一条记录安装：下载 → 校验 → 解包 → 安装，完成后重新扫描插件。
-    fn install_from_source(&mut self, source: usize, entry: usize) -> Task<Message> {
-        let Some(item) = self
-            .sources
-            .sources
-            .get(source)
-            .and_then(|source| source.plugins.get(entry))
-            .cloned()
-        else {
-            return Task::none();
-        };
-
-        if self.source_installing.is_some() {
-            return Task::none();
-        }
-
-        let root = manifest::default_plugin_root();
-        self.source_installing = Some((source, entry));
-        self.source_status = Some(format!("正在安装 {}…", item.label()));
-        info!(
-            plugin = item.id,
-            url = item.download,
-            "installing plugin from a source"
-        );
-
-        Task::perform(
-            async move {
-                tokio::task::spawn_blocking(move || {
-                    sources::install_entry(&item, &root).map_err(|err| format!("{err:#}"))
-                })
-                .await
-                .unwrap_or_else(|err| Err(format!("安装线程失败：{err}")))
-            },
-            Message::SourceInstallFinished,
-        )
     }
 
     fn save_settings(&mut self) -> Task<Message> {

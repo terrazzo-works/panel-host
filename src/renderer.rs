@@ -215,8 +215,6 @@ fn tab_bar(app: &App) -> Element<'_, Message> {
 
 /// 源 tab：订阅的索引 + 每个源里能装什么。
 fn sources_tab(app: &App) -> Element<'_, Message> {
-    let installed: Vec<&str> = app.scheduler.slots().iter().map(|slot| slot.id()).collect();
-
     let mut list = column![].spacing(8).width(Length::Fill);
 
     if app.sources.sources.is_empty() {
@@ -255,8 +253,16 @@ fn sources_tab(app: &App) -> Element<'_, Message> {
             .spacing(6)
             .width(Length::Fill);
 
-        for (entry_index, entry) in source.plugins.iter().enumerate() {
-            card = card.push(source_entry_row(app, index, entry_index, entry, &installed));
+        // 这里只列内容，不给安装按钮：装东西统一走「插件 → 添加插件 → 源」。
+        // 订阅一个源只是把清单拉下来，不代表要装它里面的东西。
+        if !source.plugins.is_empty() {
+            let names = source
+                .plugins
+                .iter()
+                .map(|entry| format!("{} {}", entry.label(), entry.version()))
+                .collect::<Vec<_>>()
+                .join("、");
+            card = card.push(text(names).size(10).style(muted_text));
         }
 
         list = list.push(
@@ -288,52 +294,6 @@ fn sources_tab(app: &App) -> Element<'_, Message> {
     .spacing(10)
     .width(Length::Fill)
     .height(Length::Fill)
-    .into()
-}
-
-/// 源里的一条：名字、版本、简介，右边是「安装」或「已安装」。
-fn source_entry_row<'a>(
-    app: &'a App,
-    source: usize,
-    entry_index: usize,
-    entry: &'a crate::sources::Entry,
-    installed: &[&str],
-) -> Element<'a, Message> {
-    let action: Element<'a, Message> = if installed.contains(&entry.id.as_str()) {
-        text("已安装").size(10).style(muted_text).into()
-    } else if app.source_installing == Some((source, entry_index)) {
-        text("安装中…").size(10).style(muted_text).into()
-    } else {
-        button(text("安装").size(11))
-            .on_press(Message::InstallFromSource(source, entry_index))
-            .padding([3, 10])
-            .into()
-    };
-
-    row![
-        column![
-            row![
-                text(entry.label()).size(12),
-                text(format!("· {}", entry.version()))
-                    .size(10)
-                    .style(muted_text),
-            ]
-            .spacing(4),
-            text(
-                entry
-                    .description
-                    .clone()
-                    .unwrap_or_else(|| entry.id.clone())
-            )
-            .size(10)
-            .style(muted_text),
-        ]
-        .spacing(2)
-        .width(Length::Fill),
-        action,
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center)
     .into()
 }
 
@@ -498,13 +458,35 @@ fn install_dialog_view(app: &App) -> Element<'_, Message> {
         crate::InstallKind::Url => "https://example.com/gotify-inbox-0.1.0.zip",
         crate::InstallKind::Directory => "插件目录，例如 /home/me/gotify-inbox",
         crate::InstallKind::Archive => "压缩包路径，例如 /home/me/gotify-inbox.zip",
+        // 「源」不填输入框，从下拉里选。
+        crate::InstallKind::Source => "",
     };
 
-    let mut source = row![text_input(placeholder, &app.install_input)
-        .on_input(Message::InstallInputChanged)
-        .on_submit(Message::StartInstall)
-        .padding(6)
-        .width(Length::Fill),]
+    // 「源」从下拉里挑，其余三种填输入框。
+    let mut source = match app.install_kind {
+        crate::InstallKind::Source => {
+            let options = app.source_options();
+            let control: Element<'_, Message> = if options.is_empty() {
+                text("还没有可安装的插件：去「源」tab 添加一个源并刷新。")
+                    .size(11)
+                    .style(muted_text)
+                    .into()
+            } else {
+                pick_list(options, app.source_pick.clone(), Message::PickSourcePlugin)
+                    .placeholder("选择一个插件")
+                    .padding(6)
+                    .width(Length::Fill)
+                    .into()
+            };
+
+            row![control].width(Length::Fill)
+        }
+        _ => row![text_input(placeholder, &app.install_input)
+            .on_input(Message::InstallInputChanged)
+            .on_submit(Message::StartInstall)
+            .padding(6)
+            .width(Length::Fill)],
+    }
     .spacing(8)
     .align_y(iced::Alignment::Center);
 
@@ -521,14 +503,26 @@ fn install_dialog_view(app: &App) -> Element<'_, Message> {
     } else {
         "安装"
     };
+    // 选了「源」却没挑插件时不要假装按钮可用。
+    let ready = !app.installing
+        && (app.install_kind != crate::InstallKind::Source || app.source_pick.is_some());
+
     let mut install_button = button(text(install_label).size(12)).padding([4, 14]);
-    if !app.installing {
+    if ready {
         install_button = install_button.on_press(Message::StartInstall);
     }
 
+    let intro = match app.install_kind {
+        crate::InstallKind::Source => {
+            "从订阅的源里选一个插件。源的增删与刷新在「源」tab —— 订阅源只是拿到清单，\
+             不代表要装它里面的东西。"
+        }
+        _ => "四种来源任选：http(s) 链接、已解开的目录、.zip / .tar.gz 压缩包，或已订阅的源。",
+    };
+
     let mut form = column![
         text("添加插件").size(16),
-        hint("三种来源任选：http(s) 链接、已解开的目录，或 .zip / .tar.gz 压缩包。"),
+        hint(intro),
         kinds,
         source,
         row![
