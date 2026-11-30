@@ -23,6 +23,8 @@ mod runtime;
 mod scheduler;
 mod settings;
 mod tray;
+mod update;
+mod version;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -67,6 +69,8 @@ fn main() -> iced::Result {
     // 「日志」tab 的环形缓冲。Windows 的 release 构建没有控制台，文件是唯一的
     // 事后现场。
     logging::init();
+    // 上一次自我更新留在旁边的旧二进制，现在可以删了（Windows 专用，其它平台是空操作）。
+    update::cleanup_previous();
 
     iced::daemon(App::boot, App::update, view)
         .title("Terrazzo Panel")
@@ -132,6 +136,8 @@ pub struct App {
     /// 日志 tab 的尾巴：只拷贝最近几百行，靠 `logs_seen` 避免每帧重拷。
     pub logs: Vec<String>,
     logs_seen: u64,
+    /// 设置 tab 里「检查更新 / 更新」的状态。
+    pub update: UpdateState,
     /// Inner size of the main window, so closing and reopening it (Wayland has
     /// no hide) does not reset it to the default.
     main_size: Size,
@@ -210,6 +216,20 @@ struct WindowDrag {
     scale: Option<f32>,
 }
 
+/// 设置 tab「更新」卡片的状态机。
+#[derive(Debug)]
+pub enum UpdateState {
+    Idle,
+    Checking,
+    /// 已是最新。`latest` 是远端能查到的最新 tag（查不到就是 `None`）。
+    UpToDate(Option<version::Tag>),
+    Available(update::Release),
+    Installing,
+    /// 已经替换完，重启后生效；值是新的可执行文件路径。
+    Installed(String),
+    Failed(String),
+}
+
 /// Tabs of the main window: one place per kind of thing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -259,6 +279,12 @@ pub enum Message {
     SetTab(Tab),
     /// Re-read the log tail (the 日志 tab also refreshes itself on every tick).
     RefreshLogs,
+    /// 设置 tab：问一下 GitHub 有没有新版本。
+    CheckUpdate,
+    UpdateChecked(Result<update::Checked, String>),
+    /// 下载并替换当前可执行文件。
+    InstallUpdate,
+    UpdateInstalled(Result<String, String>),
     /// Open / close the 添加插件 dialog window.
     OpenInstallDialog,
     CloseInstallDialog,
@@ -399,6 +425,7 @@ impl App {
             editing: Vec::new(),
             logs: Vec::new(),
             logs_seen: 0,
+            update: UpdateState::Idle,
             main_size: MAIN_DEFAULT_SIZE,
         };
         app.pump(now);
@@ -455,6 +482,64 @@ impl App {
             Message::RefreshLogs => {
                 self.logs = logging::snapshot();
                 self.logs_seen = logging::version();
+                Task::none()
+            }
+            Message::CheckUpdate => {
+                self.update = UpdateState::Checking;
+                info!(api = update::api_base(), "checking for updates");
+                Task::perform(
+                    async {
+                        // ureq 是阻塞的：挪到阻塞线程池，别把 tick 一起憋住。
+                        tokio::task::spawn_blocking(update::check)
+                            .await
+                            .unwrap_or_else(|err| Err(format!("更新检查线程失败：{err}")))
+                    },
+                    Message::UpdateChecked,
+                )
+            }
+            Message::UpdateChecked(Ok(checked)) => {
+                self.update = match checked.newer() {
+                    Some(release) => {
+                        info!(current = %checked.current, latest = %release.tag, "update available");
+                        UpdateState::Available(release.clone())
+                    }
+                    None => {
+                        info!(current = %checked.current, "already up to date");
+                        UpdateState::UpToDate(checked.latest.as_ref().map(|item| item.tag))
+                    }
+                };
+                Task::none()
+            }
+            Message::UpdateChecked(Err(err)) => {
+                warn!(%err, "update check failed");
+                self.update = UpdateState::Failed(err);
+                Task::none()
+            }
+            Message::InstallUpdate => {
+                let UpdateState::Available(release) = &self.update else {
+                    return Task::none();
+                };
+
+                let release = release.clone();
+                info!(tag = %release.tag, "installing update");
+                self.update = UpdateState::Installing;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || update::install(&release))
+                            .await
+                            .unwrap_or_else(|err| Err(format!("更新线程失败：{err}")))
+                    },
+                    Message::UpdateInstalled,
+                )
+            }
+            Message::UpdateInstalled(Ok(path)) => {
+                info!(%path, "update installed, restart to run it");
+                self.update = UpdateState::Installed(path);
+                Task::none()
+            }
+            Message::UpdateInstalled(Err(err)) => {
+                warn!(%err, "update failed");
+                self.update = UpdateState::Failed(err);
                 Task::none()
             }
             Message::Refresh => {

@@ -102,7 +102,7 @@ fn plugin_root(dir: &Path) -> Result<PathBuf> {
     bail!("压缩包里没有找到 plugin.json（需要插件根目录或单层子目录里有它）")
 }
 
-fn unpack(archive: &Path, dest: &Path) -> Result<()> {
+pub(crate) fn unpack(archive: &Path, dest: &Path) -> Result<()> {
     fs::create_dir_all(dest).with_context(|| format!("creating {}", dest.display()))?;
 
     match sniff(archive)? {
@@ -202,7 +202,19 @@ fn sniff(archive: &Path) -> Result<Kind> {
     bail!("看不懂这个压缩格式（支持 .zip / .tar.gz / .tar）")
 }
 
-fn fetch(url: &str, dest: &Path) -> Result<()> {
+pub(crate) fn fetch(url: &str, dest: &Path) -> Result<()> {
+    let bytes = fetch_bytes(url, MAX_DOWNLOAD)?;
+
+    if bytes.is_empty() {
+        bail!("{url} 返回了空响应");
+    }
+
+    fs::write(dest, &bytes).with_context(|| format!("writing {}", dest.display()))?;
+    Ok(())
+}
+
+/// 下载一个 URL 到内存，上限由调用方给。
+pub(crate) fn fetch_bytes(url: &str, limit: u64) -> Result<Vec<u8>> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         bail!("下载地址要以 http:// 或 https:// 开头");
     }
@@ -213,24 +225,21 @@ fn fetch(url: &str, dest: &Path) -> Result<()> {
         .with_context(|| format!("下载 {url} 失败"))?
         .body_mut()
         .with_config()
-        .limit(MAX_DOWNLOAD)
+        .limit(limit)
         .read_to_vec()
         .with_context(|| format!("读取 {url} 的响应体失败"))?;
 
-    if bytes.is_empty() {
-        bail!("{url} 返回了空响应");
-    }
-
-    fs::write(dest, &bytes).with_context(|| format!("writing {}", dest.display()))?;
-    Ok(())
+    Ok(bytes)
 }
 
 /// A temporary directory that cleans itself up, so a failed install leaves no
 /// half-unpacked archive behind.
-struct Scratch(PathBuf);
+///
+/// 宿主的自我更新也用它（下载 → 解包 → 换二进制），所以是 crate 可见的。
+pub(crate) struct Scratch(PathBuf);
 
 impl Scratch {
-    fn new() -> Result<Self> {
+    pub(crate) fn new() -> Result<Self> {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -241,7 +250,7 @@ impl Scratch {
         Ok(Self(path))
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }

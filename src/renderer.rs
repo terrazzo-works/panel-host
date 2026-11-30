@@ -12,7 +12,7 @@ use iced::{Alignment, Border, Color, Element, Length, Theme};
 
 use crate::panels::{PanelLayer, PanelSpec};
 use crate::runtime::{Align, BadgeStatus, Layout, Node, Ui};
-use crate::{logging, manifest, panels, prefs, App, Message, Tab};
+use crate::{logging, manifest, panels, prefs, update, version, App, Message, Tab, UpdateState};
 
 const HAIRLINE: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.08);
 const MUTED: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.55);
@@ -518,6 +518,37 @@ fn settings_tab(app: &App) -> Element<'_, Message> {
     .width(Length::Fill)
     .style(card_style);
 
+    let about = container(
+        column![
+            text("关于").size(14),
+            hint(format!(
+                "Terrazzo Panel {} · {} · {} 位",
+                version::current(),
+                std::env::consts::OS,
+                if cfg!(target_pointer_width = "64") {
+                    "64"
+                } else {
+                    "32"
+                }
+            )),
+            hint(format!(
+                "发布产物：panel-host-*-{}.tar.gz",
+                update::target_triple()
+            )),
+            hint("仓库：github.com/terrazzo-works/panel-host · MIT"),
+            hint(match logging::path() {
+                Some(path) => format!("日志：{}", path.display()),
+                None => "日志：无法确定路径".to_owned(),
+            }),
+        ]
+        .spacing(6),
+    )
+    .padding(10)
+    .width(Length::Fill)
+    .style(card_style);
+
+    let release = update_card(app);
+
     let paths = container(
         column![
             text("数据").size(14),
@@ -538,10 +569,72 @@ fn settings_tab(app: &App) -> Element<'_, Message> {
     .width(Length::Fill)
     .style(card_style);
 
-    scrollable(column![appearance, startup, close, paths].spacing(10))
+    scrollable(column![appearance, startup, close, about, release, paths].spacing(10))
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
+}
+
+/// 「更新」卡片：检查、显示结果、下载并替换。
+///
+/// 状态机在 `UpdateState` 里；这里只把它翻译成一行文字和按钮的可用性。
+fn update_card(app: &App) -> Element<'_, Message> {
+    let busy = matches!(app.update, UpdateState::Checking | UpdateState::Installing);
+
+    let status = match &app.update {
+        UpdateState::Idle => "还没检查过。".to_owned(),
+        UpdateState::Checking => "正在检查 GitHub 上的发布记录…".to_owned(),
+        UpdateState::UpToDate(Some(latest)) => {
+            format!("已是最新（远端最新 {}）。", latest)
+        }
+        UpdateState::UpToDate(None) => "已是最新（远端还没有发行记录）。".to_owned(),
+        UpdateState::Available(release) => format!(
+            "有新版本 {}（当前 {}）。更新会下载 {} 平台的产物，校验 sha256 后替换当前可执行文件。",
+            release.tag,
+            version::current(),
+            update::target_triple()
+        ),
+        UpdateState::Installing => "正在下载、校验并替换可执行文件…".to_owned(),
+        UpdateState::Installed(path) => {
+            format!("已更新：{path}。重启应用后生效。")
+        }
+        UpdateState::Failed(err) => format!("失败：{err}"),
+    };
+
+    let mut actions = row![].spacing(8);
+
+    if !busy {
+        actions = actions.push(
+            button(text("检查更新").size(12))
+                .on_press(Message::CheckUpdate)
+                .padding([4, 12]),
+        );
+    }
+
+    if matches!(app.update, UpdateState::Available(_)) {
+        actions = actions.push(
+            button(text("立即更新").size(12))
+                .on_press(Message::InstallUpdate)
+                .padding([4, 12]),
+        );
+    }
+
+    container(
+        column![
+            text("更新").size(14),
+            setting_row(
+                "版本",
+                "检查更新读的是 GitHub Releases 列表（含 preview 版本）；更新会下载本平台产物、校验发布时附带的 sha256，然后替换正在运行的可执行文件。",
+                actions.into(),
+            ),
+            text(status).size(11).style(muted_text),
+        ]
+        .spacing(8),
+    )
+    .padding(10)
+    .width(Length::Fill)
+    .style(card_style)
+    .into()
 }
 
 /// 一行设置：标签、`?`、然后是控件。

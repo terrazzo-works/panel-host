@@ -20,6 +20,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   BIN: panel-host
+  # 版本号编进二进制：`CARGO_PKG_VERSION` 只有 0.0.1，分不出 preview 与正式版，
+  # 「关于 / 检查更新」就无从比对了。`version::current()` 读的就是这个变量。
+  PANEL_HOST_VERSION: ${{ github.ref_name }}
 
 jobs:
   validate:

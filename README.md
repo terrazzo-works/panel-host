@@ -126,6 +126,34 @@ WIT 不支持递归类型，所以嵌套用**扁平 arena + 索引**表达：`ui
 | ✕ 收进右下角 | **开关**：打开后应用内的 ✕ 与 `Alt+F4` 都改为 `window::set_mode(main, Mode::Hidden)`：主界面从任务栏消失，右下角出现托盘图标（`tray-icon`，Linux 走 KSNI，不需要 GTK），点一下回到主界面；面板继续挂着，进程不退。托盘创建失败时退回最小化到任务栏，免得窗口找不回来。真正退出用同一行的「退出应用」。**Wayland 例外**：winit 在那里 `set_visible` 是空实现（源码注释就是 `Not possible on Wayland`），`Mode::Hidden` 会静默失败——日志说已收进托盘、窗口却还在。所以在 Wayland 下改成**关闭**主窗口（进程和面板都留着），从托盘回来时按上次的尺寸重新开一个 |
 | 退出应用 | 无条件 `iced::exit()`：偏好开启时唯一的明确退出入口 |
 
+#### 关于 / 更新
+
+设置 tab 底部两张卡片：
+
+- **关于**：版本（`version::current()`）、平台、发布产物名、仓库与协议、日志路径。
+- **更新**：检查更新 / 立即更新，以及一行状态（已是最新 / 有新版 / 下载中 / 结果）。
+
+版本号是**编译期注入**的：发布流水线把 tag 名通过 `PANEL_HOST_VERSION` 传给
+`cargo build`，`version::current()` 优先读它，本地构建才退回 `CARGO_PKG_VERSION`。
+否则所有构建都是 `0.0.1`，连"自己是 preview.12"都说不清，检查更新就永远对不上。
+
+检查读的是 GitHub Releases **列表**接口而不是 `/releases/latest`：后者只给最新正式
+版，而本项目主要靠 `-preview.N` 发版，用它永远看不到新版。比较用 `Tag` 的 SemVer
+规则（与 `tag-tool` 共用 `src/version.rs`），预发布只在同 core 版本内比较。
+
+更新流程：按本平台 target 找产物（`panel-host-*-<target>.tar.gz|zip`）→ 连同
+`.sha256` 一起下载 → 校验 → 解包 → 找到 `panel-host[.exe]` → 替换当前可执行文件。
+
+替换策略（`update::swap_binary`）：
+
+| 平台 | 做法 | 为什么 |
+| --- | --- | --- |
+| Unix | 先写 `<exe>.new`，再 `rename` 到原位 | `rename` 是原子的，正在运行的进程继续用旧 inode，下次启动就是新版 |
+| Windows | 旧 exe 改名成 `<exe>.old` → 新的放到原名 | 运行中的 exe 不能覆盖，但可以改名；`.old` 在下一次启动时删掉 |
+
+失败会回滚（Windows 上把 `.old` 改回去），不会留下半新半旧的可执行文件。
+更新完成后状态栏提示「重启后生效」——本进程不会自己 `exec`。
+
 #### 窗口 chrome 与关闭请求（踩过的坑）
 
 「用系统标题栏、但把样式改成和应用一致」在各平台能做到的程度完全不同：
