@@ -4,8 +4,8 @@
 //! into the layout code and the layout code never leaks into the runtime.
 
 use iced::widget::{
-    button, column, container, mouse_area, row, scrollable, slider, text, text_input, tooltip,
-    Column, Row,
+    button, checkbox, column, container, mouse_area, pick_list, radio, row, scrollable, slider,
+    text, text_input, toggler, tooltip, Column, Row,
 };
 use iced::window::{self, Direction};
 use iced::{Alignment, Border, Color, Element, Length, Shadow, Theme};
@@ -384,28 +384,35 @@ fn panel_dialog_view(app: &App) -> Element<'_, Message> {
 /// 设置 tab: host-level preferences belong to the process, not to any plugin, so
 /// they get their own tab instead of a strip at the bottom of the plugin list.
 fn settings_tab(app: &App) -> Element<'_, Message> {
-    let mark = |on: bool| if on { "✓ " } else { "" };
-    let toggle = |label: String, message: Message| {
-        button(text(label).size(12))
-            .on_press(message)
-            .padding([5, 12])
-    };
-
     let appearance = container(
         column![
             text("外观").size(14),
             setting_row(
                 "主题",
                 "白天 / 夜晚 / 跟随系统。主界面和所有面板一起切换；跟随系统由桌面的深色模式决定。",
-                Element::from(
-                    row![
-                        theme_button(app, prefs::ThemeMode::Light),
-                        theme_button(app, prefs::ThemeMode::Dark),
-                        theme_button(app, prefs::ThemeMode::System),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                ),
+                row![
+                    radio(
+                        "白天",
+                        prefs::ThemeMode::Light,
+                        Some(app.prefs.theme),
+                        Message::SetTheme
+                    ),
+                    radio(
+                        "夜晚",
+                        prefs::ThemeMode::Dark,
+                        Some(app.prefs.theme),
+                        Message::SetTheme
+                    ),
+                    radio(
+                        "跟随系统",
+                        prefs::ThemeMode::System,
+                        Some(app.prefs.theme),
+                        Message::SetTheme
+                    ),
+                ]
+                .spacing(16)
+                .align_y(Alignment::Center)
+                .into(),
             ),
         ]
         .spacing(8),
@@ -419,21 +426,17 @@ fn settings_tab(app: &App) -> Element<'_, Message> {
             text("启动").size(14),
             setting_row(
                 "开机启动",
-                "写入 autostart 目录里的 Desktop Entry（Exec 指向当前可执行文件）；再点一次删除该文件。",
-                toggle(
-                    format!("{}开关", mark(app.prefs.autostart)),
-                    Message::ToggleAutostart
-                )
-                .into(),
+                "写入 autostart 目录里的 Desktop Entry（Exec 指向当前可执行文件）；关掉即删除该文件。",
+                toggler(app.prefs.autostart)
+                    .on_toggle(|_| Message::ToggleAutostart)
+                    .into(),
             ),
             setting_row(
                 "静默启动",
                 "启动后主界面直接收进系统栏，只把已挂载的面板弹出来。",
-                toggle(
-                    format!("{}开关", mark(app.prefs.start_minimized)),
-                    Message::ToggleStartMinimized
-                )
-                .into(),
+                toggler(app.prefs.start_minimized)
+                    .on_toggle(|_| Message::ToggleStartMinimized)
+                    .into(),
             ),
         ]
         .spacing(8),
@@ -447,18 +450,15 @@ fn settings_tab(app: &App) -> Element<'_, Message> {
             text("关闭").size(14),
             setting_row(
                 "✕ 收进右下角",
-                "开启后，标题栏 ✕ / Alt+F4 只把主界面收进右下角的系统栏图标，面板继续挂着；\
-                 要真正退出用下面的「退出应用」。托盘不可用时退回最小化到任务栏。",
+                "开启后， ✕ / Alt+F4 只把主界面收进右下角的系统栏图标，面板继续挂着；\
+                 要真正退出用右边的「退出应用」。托盘不可用时退回最小化到任务栏。",
                 row![
-                    toggle(
-                        format!("{}开关", mark(app.prefs.close_minimizes)),
-                        Message::ToggleCloseMinimizes
-                    ),
+                    toggler(app.prefs.close_minimizes).on_toggle(|_| Message::ToggleCloseMinimizes),
                     button(text("退出应用").size(12))
                         .on_press(Message::QuitNow)
                         .padding([5, 12]),
                 ]
-                .spacing(8)
+                .spacing(12)
                 .align_y(Alignment::Center)
                 .into(),
             ),
@@ -526,21 +526,6 @@ fn help_dot(help: &'static str) -> Element<'static, Message> {
     .into()
 }
 
-/// One of 白天 / 夜晚 / 跟随系统: the active choice is filled, the others plain.
-fn theme_button(app: &App, mode: prefs::ThemeMode) -> Element<'_, Message> {
-    let active = app.prefs.theme == mode;
-    let mark = if active { "✓ " } else { "" };
-
-    button(text(format!("{mark}{}", mode.label())).size(12))
-        .on_press(Message::SetTheme(mode))
-        .padding([5, 14])
-        .style(move |theme: &Theme, status| match active {
-            true => button::primary(theme, status),
-            false => button::text(theme, status),
-        })
-        .into()
-}
-
 /// One row per plugin: enable/disable and open its settings popup.
 fn plugin_list(app: &App) -> Element<'_, Message> {
     let mut list = column![].spacing(6).width(Length::Fill);
@@ -575,9 +560,7 @@ fn plugin_list(app: &App) -> Element<'_, Message> {
                     ]
                     .spacing(2)
                     .width(Length::Fill),
-                    button(text(if slot.enabled { "禁用" } else { "启用" }).size(11))
-                        .on_press(Message::TogglePlugin(index))
-                        .padding([3, 8]),
+                    toggler(slot.enabled).on_toggle(move |_| Message::TogglePlugin(index)),
                     button(text("设置").size(11))
                         .on_press(Message::OpenSettingsFor(index))
                         .padding([3, 8]),
@@ -640,19 +623,16 @@ fn panel_list(app: &App) -> Element<'_, Message> {
                 .padding([3, 8]),
         );
 
-        let mut chips = row![].spacing(6).width(Length::Fill);
+        let mut chips = column![].spacing(4).width(Length::Fill);
         for slot in app.scheduler.slots() {
             let selected = panel.plugins.iter().any(|id| id == slot.id());
-            let label = if selected {
-                format!("✓ {}", slot.display_name())
-            } else {
-                slot.display_name().to_owned()
-            };
+            let plugin_id = slot.id().to_owned();
 
             chips = chips.push(
-                button(text(label).size(11))
-                    .on_press(Message::TogglePanelPlugin(index, slot.id().to_owned()))
-                    .padding([3, 8]),
+                checkbox(selected)
+                    .label(slot.display_name().to_owned())
+                    .text_size(11)
+                    .on_toggle(move |_| Message::TogglePanelPlugin(index, plugin_id.clone())),
             );
         }
 
@@ -711,47 +691,47 @@ fn panel_list(app: &App) -> Element<'_, Message> {
 /// Stacking order of a panel: 最上层 keeps it above other windows, 最下层 sinks
 /// it to the desktop.
 fn layer_chips<'a>(index: usize, current: PanelLayer) -> Element<'a, Message> {
-    let mut chips = row![text("层级").size(10).style(muted_text)]
-        .spacing(4)
-        .width(Length::Fill)
-        .align_y(iced::Alignment::Center);
-
-    for layer in PanelLayer::ALL {
-        let label = if layer == current {
-            format!("✓ {}", layer.label())
-        } else {
-            layer.label().to_owned()
-        };
-
-        chips = chips.push(
-            button(text(label).size(10))
-                .on_press(Message::SetPanelLayer(index, layer))
-                .padding([2, 6]),
-        );
-    }
-
-    chips.into()
+    row![
+        text("层级").size(10).style(muted_text),
+        radio("最上层", PanelLayer::Top, Some(current), move |layer| {
+            Message::SetPanelLayer(index, layer)
+        }),
+        radio(
+            "最下层",
+            PanelLayer::Bottom,
+            Some(current),
+            move |layer| { Message::SetPanelLayer(index, layer) }
+        ),
+    ]
+    .spacing(12)
+    .width(Length::Fill)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 /// Type switcher for an existing panel.
 fn kind_chips<'a>(app: &'a App, index: usize, current: &str) -> Element<'a, Message> {
-    let mut chips = row![].spacing(4).width(Length::Fill);
+    let options: Vec<&'static str> = app.kinds.all().map(|kind| kind.label()).collect();
+    let selected = app.kinds.get(current).label();
 
-    for kind in app.kinds.all() {
-        let label = if kind.id() == current {
-            format!("✓ {}", kind.label())
-        } else {
-            kind.label().to_owned()
-        };
-
-        chips = chips.push(
-            button(text(label).size(10))
-                .on_press(Message::SetPanelKind(index, kind.id().to_owned()))
-                .padding([2, 6]),
-        );
-    }
-
-    chips.into()
+    row![
+        text("类型").size(10).style(muted_text),
+        pick_list(options, Some(selected), move |label| {
+            let id = app
+                .kinds
+                .all()
+                .find(|kind| kind.label() == label)
+                .map(|kind| kind.id().to_owned())
+                .unwrap_or_default();
+            Message::SetPanelKind(index, id)
+        })
+        .text_size(11)
+        .padding([3, 6]),
+    ]
+    .spacing(8)
+    .width(Length::Fill)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 /// A mounted desktop panel: borderless, transparent, always on top.
