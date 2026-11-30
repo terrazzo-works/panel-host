@@ -146,11 +146,13 @@ WIT 不支持递归类型，所以嵌套用**扁平 arena + 索引**表达：`ui
 
 实现细节：
 
-- **Windows 上拖动是自己算的**：`window::drag` 走「把这次按下当成点在标题栏上」的系统移动循环
-  （winit 在 Windows 上 post `WM_NCLBUTTONDOWN/HTCAPTION`），无边框窗口上并不可靠。按下时
-  `window::position` 取窗口位置，之后每个 `CursorMoved` 按增量 `window::move_to`；拖右下/右侧
-  时同理用 `window::size` + `window::resize`。Linux/macOS 仍交给合成器（`window::drag` /
-  `window::drag_resize`）。鼠标订阅只在拖动期间挂上，空闲时不会为每次移动唤醒应用。
+- **Windows 上拖动是自己算的，而且读的是真实指针位置**：`window::drag` 走「把这次按下当成点在
+  标题栏上」的系统移动循环（winit 在 Windows 上 post `WM_NCLBUTTONDOWN/HTCAPTION`），无边框窗口
+  上并不可靠。按下时 `window::position` 取窗口位置，之后按 ~120Hz 采样 `GetCursorPos`，按增量
+  `window::move_to`；拖边/角时同理用 `window::size` + `window::resize`。**不能用 iced 的
+  `CursorMoved`**：那是窗口内坐标，窗口自己一动它就变，反馈回去会让窗口和鼠标互相追着抖（这就是
+  Windows 上「抽搐」的原因）。`GetCursorPos` 是物理像素，除以 `window::scale_factor` 换成逻辑像素。
+  Linux/macOS 仍交给合成器（`window::drag` / `window::drag_resize`），采样只在手势进行时挂上。
 - **`exit_on_close_request` 必须显式关掉**：它默认是 `true`，此时 iced 收到 `WM_CLOSE` 就
   **自己把窗口关掉了**，应用再调 `window::minimize` 也来不及 —— 表现就是「窗口和任务栏图标都
   没了，但进程还在任务管理器里」。主界面、面板窗口、弹窗都设为 `false`，关闭动作完全由应用决定
@@ -161,7 +163,7 @@ WIT 不支持递归类型，所以嵌套用**扁平 arena + 索引**表达：`ui
 | 依赖 | 用途 | 为什么不换 |
 | --- | --- | --- |
 | `rfd`（`xdg-portal` + `async-std`） | 系统文件 / 目录选择器 | 走 XDG portal 而不是 GTK3，交叉编译不用装 gtk 开发包；**不用 tokio** —— 那会经 ashpd 打开 `zbus/tokio`，而 ksni（托盘）在自己的线程里没有 reactor，会 panic |
-| `ureq`（`rustls`，aarch64 Windows 用系统 TLS） | 下载 `http(s)` 压缩包 | 纯阻塞 API，跑在 `spawn_blocking` 上，不碰 iced 的事件循环；aarch64 Windows 的 ring 汇编在 cargo-xwin 下编不过，该目标改用 SChannel |
+| `ureq`（`rustls`，aarch64 Windows 用系统 TLS） | 插件下载 + 宿主 `http-get` | 纯阻塞 API，跑在 `spawn_blocking` 上，不碰 iced 的事件循环；**不再 shell 出去调 `curl`** —— 那是 Windows 上每次刷新都会闪一个命令行窗口的原因；aarch64 Windows 的 ring 汇编在 cargo-xwin 下编不过，该目标改用 SChannel |
 | `tray-icon`（`ksni`） | 右下角的托盘图标 | `ksni` 是纯 Rust 的 StatusNotifierItem，Linux 上不需要 GTK；依赖 zbus 的 async-io 执行器 |
 | `zip` + `tar` + `flate2` | 解包 `.zip` / `.tar.gz` / `.tar` | 纯 Rust，无系统库 |
 | `walk` 目录 | 认根：根目录或单层子目录有 `plugin.json` | 覆盖 GitHub 打的 `repo-main/` 包 |

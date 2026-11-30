@@ -3489,6 +3489,7 @@ dependencies = [
  "tray-icon",
  "ureq",
  "wasmtime",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

@@ -14,6 +14,7 @@
 mod install;
 mod manifest;
 mod panels;
+mod pointer;
 mod prefs;
 mod renderer;
 mod runtime;
@@ -37,6 +38,9 @@ use crate::scheduler::Scheduler;
 use crate::settings::{CredentialProvider, CredentialStore};
 
 const TICK: Duration = Duration::from_millis(100);
+
+/// Pointer sampling cadence while a window is being moved or resized by hand.
+const POINTER_SAMPLE: Duration = Duration::from_millis(8);
 
 /// Minimum inner size of the main window; the manual resize clamps to it.
 const MAIN_MIN_SIZE: Size = Size {
@@ -170,6 +174,7 @@ struct WindowResize {
     size: Option<Size>,
     /// Outer position, needed when the west or north edge is dragged.
     position: Option<Point>,
+    scale: Option<f32>,
     min: Size,
 }
 
@@ -182,10 +187,12 @@ struct WindowResize {
 /// window from the pointer.
 struct WindowDrag {
     window: window::Id,
-    /// Cursor position (window-local) at the previous move event.
+    /// Pointer position (logical screen) at the previous sample.
     cursor: Option<Point>,
     /// Current outer position of the window; `None` until the compositor says.
     origin: Option<Point>,
+    /// Logical pixels per physical pixel, needed to read the pointer.
+    scale: Option<f32>,
 }
 
 /// Tabs of the main window: one place per kind of thing.
@@ -269,14 +276,16 @@ pub enum Message {
     DragMain(window::Id),
     /// Resize the main window from its bottom-right handle.
     ResizeMain(window::Id, Direction),
-    /// Cursor moved while a manual window move is in flight.
-    CursorAt(Point),
+    /// One pointer sample while a manual move or resize is in flight.
+    PointerTick,
     /// The compositor reported a window position (start of a manual move).
     DragOrigin(Option<Point>),
     /// The compositor reported a window size (start of a manual resize).
     ResizeOrigin(Size),
     /// The compositor reported a window position (start of a manual resize).
     MoveOrigin(Option<Point>),
+    /// The window's scale factor, needed to read the pointer in logical units.
+    PointerScale(f32),
     /// The left button came up: the manual move / resize is over.
     DragEnded,
     Quit,
@@ -651,7 +660,24 @@ impl App {
                 }
                 Task::none()
             }
-            Message::CursorAt(position) => self.pointer_moved(position),
+            Message::PointerTick => self.pointer_sample(),
+            Message::PointerScale(scale) => {
+                // The baseline taken before the scale was known is in the wrong
+                // unit: drop it so the next sample starts clean.
+                if let Some(drag) = self.drag.as_mut() {
+                    if drag.scale != Some(scale) {
+                        drag.scale = Some(scale);
+                        drag.cursor = None;
+                    }
+                }
+                if let Some(resize) = self.resize.as_mut() {
+                    if resize.scale != Some(scale) {
+                        resize.scale = Some(scale);
+                        resize.cursor = None;
+                    }
+                }
+                Task::none()
+            }
             Message::DragEnded => {
                 self.drag = None;
                 self.resize = None;
@@ -1005,10 +1031,14 @@ impl App {
 
         self.drag = Some(WindowDrag {
             window,
-            cursor: None,
+            cursor: pointer::screen_position().map(|at| logical(at, self.scale_of(window))),
             origin: None,
+            scale: None,
         });
-        window::position(window).map(Message::DragOrigin)
+        Task::batch([
+            window::position(window).map(Message::DragOrigin),
+            window::scale_factor(window).map(Message::PointerScale),
+        ])
     }
 
     /// One cursor sample of a manual move: shift the window by the delta since
@@ -1046,23 +1076,58 @@ impl App {
         self.resize = Some(WindowResize {
             window,
             direction,
-            cursor: None,
+            cursor: pointer::screen_position().map(|at| logical(at, self.scale_of(window))),
             size: None,
             position: None,
+            scale: None,
             min,
         });
         Task::batch([
             window::size(window).map(Message::ResizeOrigin),
             window::position(window).map(Message::MoveOrigin),
+            window::scale_factor(window).map(Message::PointerScale),
         ])
     }
 
     /// One pointer sample: a move, a resize, or nothing.
-    fn pointer_moved(&mut self, position: Point) -> Task<Message> {
+    ///
+    /// The position comes from the OS, not from iced's `CursorMoved`: that one is
+    /// window-relative, so moving the window changes it under a stationary
+    /// pointer and the next sample then looks like yet another move. On Windows
+    /// that feedback loop made both the main window and the panels jitter while
+    /// being dragged.
+    fn pointer_sample(&mut self) -> Task<Message> {
+        let Some(physical) = pointer::screen_position() else {
+            return Task::none();
+        };
+        let scale = self
+            .drag
+            .as_ref()
+            .and_then(|drag| drag.scale)
+            .or_else(|| self.resize.as_ref().and_then(|resize| resize.scale))
+            .unwrap_or(1.0);
+
+        let position = logical(physical, scale);
+
         if self.drag.is_some() {
             return self.drag_cursor(position);
         }
         self.resize_cursor(position)
+    }
+
+    /// Logical pixels per physical pixel for `window`; 1.0 until iced answers.
+    fn scale_of(&self, window: window::Id) -> f32 {
+        self.drag
+            .as_ref()
+            .filter(|drag| drag.window == window)
+            .and_then(|drag| drag.scale)
+            .or_else(|| {
+                self.resize
+                    .as_ref()
+                    .filter(|resize| resize.window == window)
+                    .and_then(|resize| resize.scale)
+            })
+            .unwrap_or(1.0)
     }
 
     /// One cursor sample of a manual resize: apply the delta to the size measured
@@ -1478,15 +1543,14 @@ impl App {
             }),
         ];
 
-        // Cursor samples are only needed while a manual move is in flight; the
-        // subscription is dropped again as soon as the button comes up, so the
-        // idle app is not woken for every mouse movement.
-        if self.drag.is_some() {
+        // While a manual move or resize is in flight, sample the pointer on a
+        // timer: the position is read from the OS anyway, and a fixed ~120 Hz
+        // cadence is smoother than whatever rate mouse events happen to arrive
+        // at. Both subscriptions disappear as soon as the button comes up.
+        if self.drag.is_some() || self.resize.is_some() {
+            subscriptions.push(iced::time::every(POINTER_SAMPLE).map(|_| Message::PointerTick));
             subscriptions.push(iced::event::listen_with(
                 |event, _status, _window| match event {
-                    iced::event::Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                        Some(Message::CursorAt(position))
-                    }
                     iced::event::Event::Mouse(mouse::Event::ButtonReleased(
                         mouse::Button::Left,
                     )) => Some(Message::DragEnded),
@@ -1497,6 +1561,12 @@ impl App {
 
         Subscription::batch(subscriptions)
     }
+}
+
+/// Physical pixels -> iced's logical points.
+fn logical(physical: Point, scale: f32) -> Point {
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    Point::new(physical.x / scale, physical.y / scale)
 }
 
 /// Window position after one cursor sample of a manual move.

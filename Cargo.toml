@@ -31,6 +31,11 @@ flate2 = "1"
 # 关闭即收进右下角：ksni 是纯 Rust 的 StatusNotifierItem，Linux 上不需要 GTK。
 tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
 
+# 手动移动/缩放要读真实指针位置：iced 给的是窗口内坐标，窗口一动它就变，
+# 反馈回去会让窗口抖。
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }
+
 # HTTP 下载的 TLS 后端按目标选：
 # - aarch64 Windows：rustls 的 ring 后端要拿 clang 编汇编，而 cargo-xwin 给的
 #   是 clang-cl 风格的 `/imsvc` 参数，汇编这一步直接失败。这一目标改用系统 TLS

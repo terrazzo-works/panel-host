@@ -13,7 +13,6 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -175,49 +174,55 @@ impl bindings::terrazzo_works::plugin::host::Host for HostState {
             tracing::warn!(%url, "http-get blocked by allowlist");
             return Err(HttpError::NotAllowed(url));
         }
-        curl_get(&url, &headers)
+        http_fetch(&url, &headers)
     }
 }
 
-fn curl_get(url: &str, headers: &[Header]) -> Result<String, HttpError> {
-    let mut command = Command::new("curl");
-    command.args([
-        "--silent",
-        "--show-error",
-        "--location",
-        "--max-time",
-        "10",
-        "--max-filesize",
-        &MAX_HTTP_BODY.to_string(),
-        "--fail-with-body",
-        "--url",
-        url,
-    ]);
+/// `http-get` in-process.
+///
+/// This used to shell out to `curl`, which on Windows pops a console window for
+/// every plugin refresh (and depends on curl.exe being present). `ureq` is
+/// already in the tree for plugin downloads, so the host has exactly one HTTP
+/// stack and no subprocess.
+fn http_fetch(url: &str, headers: &[Header]) -> Result<String, HttpError> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        // The status code is reported by us, with the body the plugin asked for.
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(10)))
+        .build()
+        .into();
+
+    let mut request = agent.get(url);
     for header in headers {
-        command
-            .arg("--header")
-            .arg(format!("{}: {}", header.name, header.value));
+        request = request.header(&header.name, &header.value);
     }
 
-    let output = command
-        .output()
-        .map_err(|err| HttpError::Network(format!("curl: {err}")))?;
+    let mut response = request.call().map_err(|err| http_error(url, err))?;
+    let status = response.status().as_u16();
+    let body = response
+        .body_mut()
+        .with_config()
+        .limit(MAX_HTTP_BODY as u64)
+        .read_to_vec()
+        .map_err(|err| http_error(url, err))?;
+    let body = String::from_utf8_lossy(&body).into_owned();
 
-    let body = String::from_utf8_lossy(&output.stdout).into_owned();
-
-    if output.status.success() {
-        return Ok(body);
+    if (200..300).contains(&status) {
+        Ok(body)
+    } else {
+        Err(HttpError::Status(HttpStatusError { code: status, body }))
     }
+}
 
-    match output.status.code() {
-        Some(28) => Err(HttpError::Timeout),
-        Some(code) => Err(HttpError::Status(HttpStatusError {
-            code: code.max(0) as u16,
-            body,
-        })),
-        None => Err(HttpError::Network(
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        )),
+fn http_error(url: &str, error: ureq::Error) -> HttpError {
+    match error {
+        ureq::Error::Timeout(_) => HttpError::Timeout,
+        ureq::Error::StatusCode(code) => HttpError::Status(HttpStatusError {
+            code,
+            body: String::new(),
+        }),
+        ureq::Error::BadUri(_) => HttpError::InvalidUrl(url.to_owned()),
+        other => HttpError::Network(other.to_string()),
     }
 }
 
