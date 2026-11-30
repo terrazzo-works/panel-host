@@ -823,22 +823,19 @@ fn card_style(theme: &Theme) -> container::Style {
     }
 }
 
-/// One plugin inside a panel card.
+/// One plugin's slice of a panel window.
+///
+/// A panel is the plugin's canvas and nothing else: no buttons, no gear, no
+/// affordances. The name stays because a panel can hold several plugins and the
+/// rows would otherwise run together; every action lives in the main window.
 fn plugin_section(app: &App, index: usize) -> Element<'_, Message> {
     let Some(slot) = app.scheduler.get(index) else {
         return hint("");
     };
 
-    let mut section = column![row![
-        text(slot.display_name()).size(13),
-        container("").width(Length::Fill),
-        button(text("⚙").size(11))
-            .on_press(Message::OpenSettingsFor(index))
-            .padding(2),
-    ]
-    .align_y(iced::Alignment::Center)]
-    .spacing(6)
-    .width(Length::Fill);
+    let mut section = column![text(slot.display_name()).size(13)]
+        .spacing(6)
+        .width(Length::Fill);
 
     if !slot.enabled {
         section = section.push(hint("已禁用 · 在「插件」tab 里启用"));
