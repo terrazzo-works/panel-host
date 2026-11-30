@@ -24,14 +24,14 @@ env:
 jobs:
   validate:
     name: validate tag
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       kind: ${{ steps.info.outputs.kind }}
       prerelease: ${{ steps.info.outputs.prerelease }}
       baseline: ${{ steps.info.outputs.baseline }}
       range: ${{ steps.info.outputs.range }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -54,9 +54,9 @@ jobs:
   test:
     name: checks
     needs: validate
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -113,7 +113,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -147,7 +147,7 @@ jobs:
           ( cd dist && shasum -a 256 "$OUT.tar.gz" > "$OUT.tar.gz.sha256" )
           ls -l dist
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-macos
           path: dist/*
@@ -158,9 +158,9 @@ jobs:
   build-linux:
     name: build · linux x86_64 + aarch64
     needs: [validate, test]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -209,7 +209,7 @@ jobs:
           ( cd dist && shasum -a 256 -c ./*.sha256 )
           ls -l dist
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-linux
           path: dist/*
@@ -224,9 +224,9 @@ jobs:
   build-windows:
     name: build · windows x86_64 + arm64 (cross)
     needs: [validate, test]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -249,12 +249,12 @@ jobs:
 
       # cargo-xwin 是构建工具，不是我们的依赖：按工具版本缓存，别每次重新编译；
       # xwin 的 MSVC CRT/SDK（几百 MB）同理，缓存后 cross-build 能快 1-2 分钟。
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.cargo/bin/cargo-xwin
           key: cargo-xwin-${{ runner.os }}-v1
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.cache/cargo-xwin
           key: xwin-sdk-${{ runner.os }}-v1
@@ -284,7 +284,7 @@ jobs:
           ( cd dist && shasum -a 256 -c ./*.sha256 )
           ls -l dist
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-windows
           path: dist/*
@@ -293,14 +293,14 @@ jobs:
   release:
     name: publish release
     needs: [validate, build-linux]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       # 只取 Linux 包：Release 不等 Windows / macOS，它们的产物稍后补传。
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist-linux
           path: dist
@@ -400,9 +400,9 @@ jobs:
     name: attach platform packages
     needs: [release, build-windows, build-macos]
     if: ${{ always() && needs.release.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           pattern: dist-*
