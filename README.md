@@ -210,6 +210,16 @@ muted / danger`），**所有**颜色都从它取，浅色与深色各一套；�
   （`window::Event::Opened { position, size }` 与 `Moved` / `Resized` 都会回写 `panels.json`）。
   **Wayland 限制**：客户端拿不到自己的窗口坐标（winit 文档明确 “Moved: Not available in Wayland”），
   所以在 Wayland 会话里能恢复尺寸、透明度、层级，位置由合成器决定；X11 / Windows / macOS 全部可恢复。
+- **新建面板直接进编辑模式**：刚加出来的面板就是要摆的，所以创建后立刻可拖标题栏、
+  拉边框；退出编辑还是走主界面的「完成编辑」。
+- **不进任务栏、不进 Alt+Tab**（`desktop::off_taskbar`）：面板是桌面家具，不是应用窗口。
+  - Windows：`WS_EX_TOOLWINDOW`（同时清掉 `WS_EX_APPWINDOW`）；
+  - X11：`_NET_WM_WINDOW_TYPE_UTILITY` + `_NET_WM_STATE_SKIP_TASKBAR/SKIP_PAGER`
+    （用 `x11rb` 直接发请求，不依赖 libX11）；
+  - **Wayland 没有对应协议**，这一条在 Wayland 会话里不生效，面板仍会出现在合成器的
+    窗口列表里；macOS 的 ⌘Tab 列的是应用而不是窗口，无需处理。
+- **收进右下角之后**：托盘图标右键有菜单 —— 显示主界面 / 显示所有面板 / 隐藏所有面板 /
+  退出；左键仍然是“回到主界面”。
 
 ## 安全模型
 
@@ -374,6 +384,9 @@ RUST_LOG=panel_host=debug cargo run
   面板永远是主界面打开的子窗口，不存在脱离主界面的面板。
 - **透明**：窗口 `transparent: true` + `decorations: false`，同时应用级 `theme::Style`
   的 `background_color` 必须是 `Color::TRANSPARENT`，否则会得到一块不透明底板。
+- **面板没有投影**：`container::Style::shadow` 画的是与窗口同尺寸的矩形偏移阴影，
+  圆角（14px）比模糊半径小，四个角会露出方形的阴影块 —— 面板背景不加 `shadow`，
+  也不给面板加任何宿主控件（标题行只用来拖动）。
 - **插件隔离**（已实现，见 `src/runtime.rs`）：每次调度新建 `Store`，用 `StoreLimits`、
   `set_fuel`、`set_epoch_deadline` 三重限制约束单次 `render`，绝不跨调用复用实例。
 

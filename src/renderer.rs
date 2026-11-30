@@ -8,7 +8,7 @@ use iced::widget::{
     text, text_input, toggler, tooltip, Column, Row,
 };
 use iced::window::{self, Direction};
-use iced::{Alignment, Border, Color, Element, Length, Shadow, Theme};
+use iced::{Alignment, Border, Color, Element, Length, Theme};
 
 use crate::panels::{PanelLayer, PanelSpec};
 use crate::runtime::{Align, BadgeStatus, Layout, Node, Ui};
@@ -786,11 +786,9 @@ fn panel_window(app: &App, index: usize, window: window::Id) -> Element<'_, Mess
                     ink(theme).border
                 },
             },
-            shadow: Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
-                offset: iced::Vector::new(0.0, 6.0),
-                blur_radius: 24.0,
-            },
+            // 没有 shadow：面板是桌面上的圆角卡片，`container::Style::shadow` 给的是
+            // 一个和窗口一样大的矩形偏移阴影，圆角开得比模糊半径小，四个角就会
+            // 露出方形的阴影块。透明无边框窗口本来也没有真实的投影可对齐。
             text_color: Some(ink(theme).text),
             ..container::Style::default()
         })

@@ -11,6 +11,7 @@
     windows_subsystem = "windows"
 )]
 
+mod desktop;
 mod install;
 mod manifest;
 mod panels;
@@ -553,12 +554,18 @@ impl App {
                 // The dialog was only there to pick a kind.
                 let dialog = self.panel_dialog.take();
 
-                // A panel you just created is meant to be seen.
+                // A panel you just created is meant to be placed, so it opens in
+                // edit mode: drag its title row to move it, pull a border to
+                // resize it. Leaving edit mode is the main window's job.
                 let index = self.panels.panels.len() - 1;
+                let panel_id = self.panels.panels[index].id.clone();
                 let tasks = [
                     dialog.map_or_else(Task::none, close_window),
                     self.mount_panel(index),
                 ];
+                if let Some(window) = self.panel_window(&panel_id) {
+                    self.editing.push(window);
+                }
                 Task::batch(tasks)
             }
             Message::SetPanelKind(index, kind) => {
@@ -805,7 +812,11 @@ impl App {
         self.persist_panels();
 
         info!(?id, panel = panel.id, "panel mounted");
-        open.map(|_| Message::Tick)
+
+        // A panel is not an application window: it has no business in the
+        // taskbar or in Alt+Tab. The hints need the native handle, so they are
+        // queued right after the window exists.
+        open.then(move |_| Task::batch([Task::done(Message::Tick), desktop::off_taskbar(id)]))
     }
 
     /// Closes the desktop window for `index`; the panel keeps its settings.
@@ -994,7 +1005,7 @@ impl App {
     fn sync_tray(&mut self) -> Task<Message> {
         if self.prefs.close_minimizes {
             if self.tray.is_none() {
-                match tray::install("Terrazzo Panel · 点击回到主界面") {
+                match tray::install("Terrazzo Panel · 左键回到主界面，右键菜单") {
                     Ok(tray) => {
                         self.tray = Some(tray);
                         info!("tray icon installed");
@@ -1006,10 +1017,24 @@ impl App {
             info!("tray icon removed");
         }
 
-        if tray::drain().is_empty() {
-            return Task::none();
+        // Consume the queue once: `drain` empties both receivers, and reading it
+        // twice would drop whatever the second call was supposed to see.
+        let actions = tray::drain();
+        let mut tasks = Vec::new();
+        for action in actions {
+            match action {
+                tray::Action::Show => tasks.push(self.show_main()),
+                tray::Action::ShowPanels => tasks.push(self.set_panels_hidden(false)),
+                tray::Action::HidePanels => tasks.push(self.set_panels_hidden(true)),
+                tray::Action::Quit => return exit(),
+            }
         }
 
+        Task::batch(tasks)
+    }
+
+    /// Brings the main window back from the tray (or from a minimized state).
+    fn show_main(&self) -> Task<Message> {
         match self.main_window {
             Some(window) => Task::batch([
                 window::set_mode(window, Mode::Windowed),

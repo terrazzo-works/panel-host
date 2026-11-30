@@ -36,6 +36,12 @@ tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }
 
+# 面板不进任务栏/Alt+Tab：X11 上没有别的办法，只能自己发 _NET_WM_* 请求。
+# x11rb 是纯 Rust 实现（不 dlopen libX11），而且本来就已经在依赖图里（winit/wgpu），
+# 加它不会拉进新的编译产物。
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", default-features = false }
+
 # HTTP 下载的 TLS 后端按目标选：
 # - aarch64 Windows：rustls 的 ring 后端要拿 clang 编汇编，而 cargo-xwin 给的
 #   是 clang-cl 风格的 `/imsvc` 参数，汇编这一步直接失败。这一目标改用系统 TLS

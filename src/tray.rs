@@ -7,13 +7,27 @@
 //! 也不用把一个二进制文件塞进仓库。
 
 use anyhow::{Context, Result};
+use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+
+/// 菜单项的 id。窗口收进托盘之后，菜单是唯一还碰得到的入口，所以这几项必须够用：
+/// 回来、藏面板、退出。
+const SHOW: &str = "tray-show";
+const SHOW_PANELS: &str = "tray-show-panels";
+const HIDE_PANELS: &str = "tray-hide-panels";
+const QUIT: &str = "tray-quit";
 
 /// 用户在托盘上做的事。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
-    /// 左键单击：把主界面叫回来。
+    /// 左键单击 / 菜单「显示主界面」：把主界面叫回来。
     Show,
+    /// 菜单「显示所有面板」。
+    ShowPanels,
+    /// 菜单「隐藏所有面板」。
+    HidePanels,
+    /// 菜单「退出」。
+    Quit,
 }
 
 /// Keeps the icon alive; dropping it removes the icon from the tray.
@@ -21,15 +35,34 @@ pub struct Tray {
     _icon: TrayIcon,
 }
 
-/// Creates the tray icon.
+/// Creates the tray icon and its right-click menu.
 ///
 /// Called from the UI thread once the event loop is running: Windows needs a
 /// message loop on the creating thread and macOS needs the main thread, and both
 /// are satisfied there.
 pub fn install(tooltip: &str) -> Result<Tray> {
+    let show = MenuItem::with_id(SHOW, "显示主界面", true, None);
+    let show_panels = MenuItem::with_id(SHOW_PANELS, "显示所有面板", true, None);
+    let hide_panels = MenuItem::with_id(HIDE_PANELS, "隐藏所有面板", true, None);
+    let quit = MenuItem::with_id(QUIT, "退出 Terrazzo Panel", true, None);
+
+    let menu = Menu::new();
+    menu.append_items(&[
+        &show,
+        &PredefinedMenuItem::separator(),
+        &show_panels,
+        &hide_panels,
+        &PredefinedMenuItem::separator(),
+        &quit,
+    ])
+    .context("building the tray menu")?;
+
     let icon = TrayIconBuilder::new()
         .with_tooltip(tooltip)
         .with_icon(app_icon())
+        // 右键出菜单；左键保持“点一下回到主界面”，不弹菜单。
+        .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
         .build()
         .context("creating the tray icon")?;
 
@@ -49,6 +82,20 @@ pub fn drain() -> Vec<Action> {
         } = event
         {
             actions.push(Action::Show);
+        }
+    }
+
+    while let Ok(event) = MenuEvent::receiver().try_recv() {
+        let action = match &event.id {
+            id if *id == MenuId::new(SHOW) => Some(Action::Show),
+            id if *id == MenuId::new(SHOW_PANELS) => Some(Action::ShowPanels),
+            id if *id == MenuId::new(HIDE_PANELS) => Some(Action::HidePanels),
+            id if *id == MenuId::new(QUIT) => Some(Action::Quit),
+            _ => None,
+        };
+
+        if let Some(action) = action {
+            actions.push(action);
         }
     }
 
@@ -108,5 +155,15 @@ mod tests {
         let middle = rgba[(((size / 2) * size) + size / 2) as usize * 4 + 3];
         assert_eq!(corner, 0, "corner must be fully transparent");
         assert_eq!(middle, 255, "centre must be fully opaque");
+    }
+
+    /// 菜单 id 是字符串常量，改一个字母就等于菜单项失效；这里钉住四个都在且互不相同。
+    #[test]
+    fn every_menu_item_has_its_own_id() {
+        let ids = [SHOW, SHOW_PANELS, HIDE_PANELS, QUIT];
+        let mut unique = ids.to_vec();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), ids.len(), "menu ids must be unique");
     }
 }
