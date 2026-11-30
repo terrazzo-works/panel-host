@@ -52,8 +52,15 @@ pub fn init() {
         version: 0,
     });
 
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("panel_host=info,warn"));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        EnvFilter::new(
+            // iced 给每个订阅开的通道只有 100 格；打开新窗口的那一瞬间事件会
+            // 一下堆满，它就以 warn 记 "TrySendError { kind: Full }"（一开窗
+            // 一百多行）。这是 iced 内部的背压行为，我们这边除了"少订阅"没有别的
+            // 处理办法，而真正有用的行会被它淹掉 —— 压到 error。
+            "panel_host=info,iced_futures::subscription::tracker=error,warn",
+        )
+    });
 
     tracing_subscriber::registry()
         .with(filter)
