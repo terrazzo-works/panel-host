@@ -217,6 +217,35 @@ GitHub API 匿名只有 **60 次/小时**，超了返回 403。错误信息会�
 
 下载限 64 MiB，`zip` 条目用 `enclosed_name()` 过滤绝对路径与 `..`，`tar` 侧靠 `tar` crate 的默认防护。
 
+#### 插件源（软件源）
+
+「源」tab 订阅一份**索引**，像软件源一样列出可以安装的插件。索引是 YAML 或 JSON
+（同一套结构体，先试 JSON 再按 YAML），宿主只读不改：
+
+```yaml
+schema: 1                    # 索引格式版本；比宿主新就拒绝，避免按老规则误读
+name: Terrazzo 示例源         # 展示用
+plugins:
+  - id: works.terrazzo.github-status      # 必须，和 plugin.json 的 id 一致（判断"已安装"）
+    name: GitHub Status                   # 可选，展示用
+    version: 0.0.1
+    api_version: "2.0"
+    description: Shows the live GitHub status summary…
+    download: https://…/github-status-v0.0.1-preview.2.tar.gz   # 必须，http(s) 压缩包
+    sha256: 97cd8a9f…                     # 可选，有就先校验再安装
+```
+
+- 缺 `id`、或 `download` 不是 `http(s)` 的条目会被跳过并记一条 warn，**不会**让整
+  份索引解析失败；`schema` 比宿主新则直接报错。
+- 订阅列表 + **上次拉到的内容**一起写在 `sources.json`（config 目录），所以断网时
+  列表照样在，只是刷不动。
+- 安装 = 下载压缩包 →（可选）校验 sha256 → 解包 → 走和手工安装完全相同的
+  `manifest::install_dir` 校验。索引不是可信来源，所以这里没有任何"因为是源就跳过
+  校验"的分支。
+- 官方示例源（`panel-examples` 仓库）：
+  `https://raw.githubusercontent.com/terrazzo-works/panel-examples/main/index.yaml`，
+  由该仓库的 `scripts/index.sh <tag>` 从各 `plugin.json` + Release 资产生成。
+
 #### 主题是怎么接的（自绘 chrome 的坑）
 
 iced 只会给自己的控件（按钮、输入框、滑块）套主题样式，而本项目大量元素是自绘的：卡片背景、面板窗口底色、

@@ -173,6 +173,11 @@ fn level_name(level: &Level) -> &'static str {
     }
 }
 
+/// 当前时间的 ISO-8601（UTC）表示，和日志行里的时间戳同一种写法。
+pub fn now_stamp() -> String {
+    timestamp()
+}
+
 /// `2026-11-30T07:00:21.343Z`（UTC）。没有 `chrono` 这类依赖，日期用
 /// Howard Hinnant 的 civil_from_days 算，几十行搞定。
 fn timestamp() -> String {

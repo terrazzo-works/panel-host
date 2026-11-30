@@ -88,6 +88,8 @@ pub fn view(app: &App, window: window::Id) -> Element<'_, Message> {
         install_dialog_view(app)
     } else if Some(window) == app.panel_dialog {
         panel_dialog_view(app)
+    } else if Some(window) == app.source_dialog {
+        source_dialog_view(app)
     } else if let Some(index) = app.panel_for_window(window) {
         panel_window(app, index, window)
     } else {
@@ -160,6 +162,7 @@ fn main_header(app: &App) -> Element<'_, Message> {
 fn main_view(app: &App) -> Element<'_, Message> {
     let body = match app.tab {
         Tab::Plugins => plugin_tab(app),
+        Tab::Sources => sources_tab(app),
         Tab::Panels => panel_tab(app),
         Tab::Settings => settings_tab(app),
         Tab::Logs => log_tab(app),
@@ -184,6 +187,7 @@ fn tab_bar(app: &App) -> Element<'_, Message> {
     let tabs = |tab: Tab| {
         let label = match tab {
             Tab::Plugins => format!("{} ({})", tab.label(), app.scheduler.slots().len()),
+            Tab::Sources => format!("{} ({})", tab.label(), app.sources.sources.len()),
             Tab::Panels => format!("{} ({})", tab.label(), app.panels.panels.len()),
             Tab::Settings | Tab::Logs => tab.label().to_owned(),
         };
@@ -200,6 +204,7 @@ fn tab_bar(app: &App) -> Element<'_, Message> {
 
     row![
         tabs(Tab::Plugins),
+        tabs(Tab::Sources),
         tabs(Tab::Panels),
         tabs(Tab::Settings),
         tabs(Tab::Logs)
@@ -208,8 +213,163 @@ fn tab_bar(app: &App) -> Element<'_, Message> {
     .into()
 }
 
+/// 源 tab：订阅的索引 + 每个源里能装什么。
+fn sources_tab(app: &App) -> Element<'_, Message> {
+    let installed: Vec<&str> = app.scheduler.slots().iter().map(|slot| slot.id()).collect();
+
+    let mut list = column![].spacing(8).width(Length::Fill);
+
+    if app.sources.sources.is_empty() {
+        list = list.push(hint(
+            "还没有插件源 · 插件源是一份 YAML（或 JSON）索引，像软件源一样列出可以安装的插件",
+        ));
+    }
+
+    for (index, source) in app.sources.sources.iter().enumerate() {
+        let mut header = row![
+            toggler(source.enabled).on_toggle(move |_| Message::ToggleSource(index)),
+            text(source.label()).size(13),
+            text(format!("· {} 个插件", source.plugins.len()))
+                .size(10)
+                .style(muted_text),
+            container("").width(Length::Fill),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        if let Some(fetched) = &source.fetched {
+            header = header.push(
+                text(format!("上次刷新 {fetched}"))
+                    .size(10)
+                    .style(muted_text),
+            );
+        }
+
+        header = header.push(
+            button(text("删除").size(11))
+                .on_press(Message::RemoveSource(index))
+                .padding([3, 8]),
+        );
+
+        let mut card = column![header, hint(source.url.clone())]
+            .spacing(6)
+            .width(Length::Fill);
+
+        for (entry_index, entry) in source.plugins.iter().enumerate() {
+            card = card.push(source_entry_row(app, index, entry_index, entry, &installed));
+        }
+
+        list = list.push(
+            container(card)
+                .padding(10)
+                .width(Length::Fill)
+                .style(card_style),
+        );
+    }
+
+    let mut actions = row![
+        button(text("添加源").size(12))
+            .on_press(Message::OpenSourceDialog)
+            .padding([4, 12]),
+        button(text("刷新全部").size(12))
+            .on_press(Message::RefreshSources)
+            .padding([4, 12]),
+    ]
+    .spacing(8);
+
+    if let Some(status) = &app.source_status {
+        actions = actions.push(text(status.clone()).size(10).style(muted_text));
+    }
+
+    column![
+        scrollable(list).height(Length::Fill),
+        actions.width(Length::Fill),
+    ]
+    .spacing(10)
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
+}
+
+/// 源里的一条：名字、版本、简介，右边是「安装」或「已安装」。
+fn source_entry_row<'a>(
+    app: &'a App,
+    source: usize,
+    entry_index: usize,
+    entry: &'a crate::sources::Entry,
+    installed: &[&str],
+) -> Element<'a, Message> {
+    let action: Element<'a, Message> = if installed.contains(&entry.id.as_str()) {
+        text("已安装").size(10).style(muted_text).into()
+    } else if app.source_installing == Some((source, entry_index)) {
+        text("安装中…").size(10).style(muted_text).into()
+    } else {
+        button(text("安装").size(11))
+            .on_press(Message::InstallFromSource(source, entry_index))
+            .padding([3, 10])
+            .into()
+    };
+
+    row![
+        column![
+            row![
+                text(entry.label()).size(12),
+                text(format!("· {}", entry.version()))
+                    .size(10)
+                    .style(muted_text),
+            ]
+            .spacing(4),
+            text(
+                entry
+                    .description
+                    .clone()
+                    .unwrap_or_else(|| entry.id.clone())
+            )
+            .size(10)
+            .style(muted_text),
+        ]
+        .spacing(2)
+        .width(Length::Fill),
+        action,
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// 添加源：一个 URL 输入框。
+fn source_dialog_view(app: &App) -> Element<'_, Message> {
+    let status = app
+        .source_status
+        .clone()
+        .map(|text| Element::from(iced::widget::text(text).size(11).style(danger_text)))
+        .unwrap_or_else(|| Element::from(hint("")));
+
+    let body = column![
+        iced::widget::text("添加插件源").size(15),
+        hint("填一份索引的地址（YAML 或 JSON）。索引里的每个插件都要有 id 和压缩包地址；带 sha256 会先校验再安装。"),
+        text_input("https://example.com/plugins/index.yaml", &app.source_input)
+            .on_input(Message::SourceInputChanged)
+            .on_submit(Message::AddSource)
+            .padding(8),
+        status,
+        row![
+            button(text("取消").size(12))
+                .on_press(Message::CloseSourceDialog)
+                .padding([4, 12]),
+            button(text("添加").size(12))
+                .on_press(Message::AddSource)
+                .padding([4, 12]),
+        ]
+        .spacing(8),
+    ]
+    .spacing(10)
+    .width(Length::Fill);
+
+    popup_card(body.into())
+}
+
 /// 日志 tab: the tail of the run log, same lines the file gets.
-///
 /// Reading the log used to mean restarting from a terminal; the whole point of
 /// keeping a ring buffer in [`crate::logging`] is that this tab can just show it.
 fn log_tab(app: &App) -> Element<'_, Message> {

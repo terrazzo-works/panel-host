@@ -22,6 +22,7 @@ mod renderer;
 mod runtime;
 mod scheduler;
 mod settings;
+mod sources;
 mod tray;
 mod update;
 mod version;
@@ -147,6 +148,16 @@ pub struct App {
     logs_seen: u64,
     /// 设置 tab 里「检查更新 / 更新」的状态。
     pub update: UpdateState,
+    /// 插件源：订阅列表 + 上次拉到的索引。
+    pub sources: sources::Sources,
+    /// 添加源 dialog（和添加插件一样单独开窗，输入框需要空间）。
+    pub source_dialog: Option<window::Id>,
+    pub source_input: String,
+    /// 刷新/安装的结果文字（成功和失败都写这里）。
+    pub source_status: Option<String>,
+    pub source_busy: bool,
+    /// 正在安装的条目（源下标、条目下标）。
+    pub source_installing: Option<(usize, usize)>,
     /// Inner size of the main window, so closing and reopening it (Wayland has
     /// no hide) does not reset it to the default.
     main_size: Size,
@@ -243,6 +254,7 @@ pub enum UpdateState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Plugins,
+    Sources,
     Panels,
     Settings,
     Logs,
@@ -252,12 +264,16 @@ impl Tab {
     pub fn label(self) -> &'static str {
         match self {
             Self::Plugins => "插件",
+            Self::Sources => "源",
             Self::Panels => "面板",
             Self::Settings => "设置",
             Self::Logs => "日志",
         }
     }
 }
+
+/// 一个源的刷新结果：源下标 + (索引里的名字, 插件列表) 或错误文字。
+pub type RefreshOutcome = (usize, Result<(Option<String>, Vec<sources::Entry>), String>);
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -300,6 +316,17 @@ pub enum Message {
     UpdateInstalled(Result<String, String>),
     /// 切换更新通道（稳定版 / 预览版）。
     SetUpdateChannel(prefs::UpdateChannel),
+    /// 插件源：添加 / 删除 / 启停 / 刷新，以及从源里安装。
+    OpenSourceDialog,
+    CloseSourceDialog,
+    SourceInputChanged(String),
+    AddSource,
+    RemoveSource(usize),
+    ToggleSource(usize),
+    RefreshSources,
+    SourcesRefreshed(Vec<RefreshOutcome>),
+    InstallFromSource(usize, usize),
+    SourceInstallFinished(Result<String, String>),
     /// Open / close the 添加插件 dialog window.
     OpenInstallDialog,
     CloseInstallDialog,
@@ -461,6 +488,12 @@ impl App {
             logs: Vec::new(),
             logs_seen: 0,
             update: UpdateState::Idle,
+            sources: sources::load(),
+            source_dialog: None,
+            source_input: String::new(),
+            source_status: None,
+            source_busy: false,
+            source_installing: None,
             main_size: MAIN_DEFAULT_SIZE,
         };
         app.pump(now);
@@ -543,6 +576,46 @@ impl App {
                 // 通道变了，旧的结论就不成立了。
                 self.update = UpdateState::Idle;
                 info!(channel = channel.label(), "update channel changed");
+                Task::none()
+            }
+            Message::OpenSourceDialog => self.open_source_dialog(),
+            Message::CloseSourceDialog => {
+                let dialog = self.source_dialog.take();
+                dialog.map_or_else(Task::none, close_window)
+            }
+            Message::SourceInputChanged(text) => {
+                self.source_input = text;
+                Task::none()
+            }
+            Message::AddSource => self.add_source(),
+            Message::RemoveSource(index) => {
+                self.sources.remove(index);
+                self.persist_sources();
+                Task::none()
+            }
+            Message::ToggleSource(index) => {
+                if let Some(source) = self.sources.sources.get_mut(index) {
+                    source.enabled = !source.enabled;
+                }
+                self.persist_sources();
+                Task::none()
+            }
+            Message::RefreshSources => self.refresh_sources(),
+            Message::SourcesRefreshed(results) => self.apply_refreshed_sources(results),
+            Message::InstallFromSource(source, entry) => self.install_from_source(source, entry),
+            Message::SourceInstallFinished(outcome) => {
+                self.source_installing = None;
+                match outcome {
+                    Ok(id) => {
+                        info!(plugin = id, "plugin installed from a source");
+                        self.source_status = Some(format!("已安装 {id}"));
+                        self.rescan_plugins();
+                    }
+                    Err(err) => {
+                        warn!(%err, "install from source failed");
+                        self.source_status = Some(format!("安装失败：{err}"));
+                    }
+                }
                 Task::none()
             }
             Message::UpdateChecked(Ok(checked)) => {
@@ -1743,6 +1816,174 @@ impl App {
         if let Err(err) = panels::save(&self.panels) {
             warn!(%err, "failed to persist panel layout");
         }
+    }
+
+    fn persist_sources(&mut self) {
+        if let Err(err) = sources::save(&self.sources) {
+            warn!(%err, "failed to persist plugin sources");
+        }
+    }
+
+    /// 打开「添加源」dialog（和添加插件一样，输入框单独开窗）。
+    fn open_source_dialog(&mut self) -> Task<Message> {
+        if let Some(window) = self.source_dialog {
+            return window::gain_focus(window);
+        }
+
+        let settings = window::Settings {
+            size: Size::new(600.0, 320.0),
+            min_size: Some(Size::new(480.0, 300.0)),
+            decorations: true,
+            transparent: true,
+            resizable: true,
+            level: Level::Normal,
+            exit_on_close_request: false,
+            ..window::Settings::default()
+        };
+
+        let (id, open) = window::open(settings);
+        self.source_dialog = Some(id);
+        self.source_input.clear();
+        info!(?id, "plugin source dialog opened");
+
+        open.map(|_| Message::Tick)
+    }
+
+    /// 把输入框里的 URL 加进订阅列表，并立刻拉一次。
+    fn add_source(&mut self) -> Task<Message> {
+        let url = self.source_input.trim().to_owned();
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            self.source_status = Some("源的地址要以 http:// 或 https:// 开头".to_owned());
+            return Task::none();
+        }
+        if self.sources.contains(&url) {
+            self.source_status = Some("这个源已经订阅过了".to_owned());
+            return Task::none();
+        }
+
+        self.sources.add(url);
+        self.persist_sources();
+        info!(count = self.sources.sources.len(), "plugin source added");
+
+        let dialog = self.source_dialog.take();
+        let close = dialog.map_or_else(Task::none, close_window);
+
+        Task::batch([close, self.refresh_sources()])
+    }
+
+    /// 并发刷新所有启用的源（每个源一次 HTTP，一起丢给阻塞线程池）。
+    fn refresh_sources(&mut self) -> Task<Message> {
+        if self.source_busy {
+            return Task::none();
+        }
+
+        let targets: Vec<(usize, String)> = self
+            .sources
+            .sources
+            .iter()
+            .enumerate()
+            .filter(|(_, source)| source.enabled)
+            .map(|(index, source)| (index, source.url.clone()))
+            .collect();
+
+        if targets.is_empty() {
+            self.source_status = Some("还没有启用的插件源".to_owned());
+            return Task::none();
+        }
+
+        self.source_busy = true;
+        self.source_status = Some(format!("正在刷新 {} 个源…", targets.len()));
+
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    targets
+                        .into_iter()
+                        .map(|(index, url)| {
+                            let result = sources::fetch(&url).map_err(|err| format!("{err:#}"));
+                            (index, result)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await
+                .unwrap_or_default()
+            },
+            Message::SourcesRefreshed,
+        )
+    }
+
+    fn apply_refreshed_sources(&mut self, results: Vec<RefreshOutcome>) -> Task<Message> {
+        self.source_busy = false;
+
+        let mut failed = Vec::new();
+        let mut total = 0;
+
+        for (index, result) in results {
+            match result {
+                Ok((name, plugins)) => {
+                    total += plugins.len();
+                    if let Some(source) = self.sources.sources.get_mut(index) {
+                        if name.is_some() {
+                            source.name = name;
+                        }
+                        source.plugins = plugins;
+                        source.fetched = Some(logging::now_stamp());
+                    }
+                }
+                Err(err) => failed.push(err),
+            }
+        }
+
+        self.persist_sources();
+
+        self.source_status = Some(if failed.is_empty() {
+            format!("已刷新，共 {total} 个可安装插件")
+        } else {
+            format!(
+                "{total} 个可安装插件；失败 {} 个：{}",
+                failed.len(),
+                failed.join("；")
+            )
+        });
+
+        Task::none()
+    }
+
+    /// 从源里的某一条记录安装：下载 → 校验 → 解包 → 安装，完成后重新扫描插件。
+    fn install_from_source(&mut self, source: usize, entry: usize) -> Task<Message> {
+        let Some(item) = self
+            .sources
+            .sources
+            .get(source)
+            .and_then(|source| source.plugins.get(entry))
+            .cloned()
+        else {
+            return Task::none();
+        };
+
+        if self.source_installing.is_some() {
+            return Task::none();
+        }
+
+        let root = manifest::default_plugin_root();
+        self.source_installing = Some((source, entry));
+        self.source_status = Some(format!("正在安装 {}…", item.label()));
+        info!(
+            plugin = item.id,
+            url = item.download,
+            "installing plugin from a source"
+        );
+
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    sources::install_entry(&item, &root).map_err(|err| format!("{err:#}"))
+                })
+                .await
+                .unwrap_or_else(|err| Err(format!("安装线程失败：{err}")))
+            },
+            Message::SourceInstallFinished,
+        )
     }
 
     fn save_settings(&mut self) -> Task<Message> {

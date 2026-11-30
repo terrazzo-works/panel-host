@@ -16,6 +16,9 @@ wasmtime = { version = "48", features = ["component-model", "async"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# 插件源索引：同一套结构体既吃 JSON 也吃 YAML。serde_yaml 已经归档，用它的
+# 活跃 fork（API 一致）。
+serde_yaml_ng = "0.10"
 # 自我更新的校验和：发布产物旁边就有 .sha256，下完先核对再解包。
 sha2 = "0.10"
 anyhow = "1"

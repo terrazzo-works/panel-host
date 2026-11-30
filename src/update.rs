@@ -189,6 +189,13 @@ fn install_release(release: &Release) -> Result<String> {
 }
 
 /// `shasum -a 256` 的输出是 `<hex>  <文件名>`，只比第一个字段。
+///
+/// 插件的索引条目也用这个：发布产物旁边的 `.sha256` 与索引里的 `sha256` 是同一个
+/// 东西，校验逻辑只写一份。
+pub(crate) fn verify_file(archive: &Path, expected: &str) -> Result<()> {
+    verify(archive, expected)
+}
+
 fn verify(archive: &Path, expected: &str) -> Result<()> {
     let want = expected
         .split_whitespace()
