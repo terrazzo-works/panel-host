@@ -436,8 +436,9 @@ fn settings_tab(app: &App) -> Element<'_, Message> {
             text("关闭").size(14),
             setting_row(
                 "✕ 收进右下角",
-                "开启后，标题栏 ✕ / Alt+F4 只把主界面收进右下角的系统栏图标，面板继续挂着；\
-                 主界面里的 ✕ 按钮仍然直接退出。托盘不可用时退回最小化到任务栏。",
+                "开启后，✕ / Alt+F4 只把主界面收进右下角的系统栏图标，面板继续挂着；\
+                 主界面里的 ✕ 按钮仍然直接退出。图标建不起来时退回最小化到任务栏；\
+                 桌面不显示系统栏图标（例如 GNOME 默认关闭托盘）时就只剩任务栏那一条路。",
                 toggle(
                     format!("{}开关", mark(app.prefs.close_minimizes)),
                     Message::ToggleCloseMinimizes
