@@ -122,12 +122,40 @@ WIT 不支持递归类型，所以嵌套用**扁平 arena + 索引**表达：`ui
 
 #### 窗口 chrome 与关闭请求（踩过的坑）
 
-- **所有平台都不用系统标题栏**：主界面 `decorations: false`，标题栏由自绘 header 兼任；
-  无边框窗口拿不到窗口管理器的边框，所以 `resize_borders()` 沿四条边和四个角铺了透明的
-  `mouse_area` 缩放条（`Direction` 八向），主界面和面板共用同一套。
-- **整个 header 都是拖动区，而且 Windows 上自己算位移**：`window::drag` 走的是「把这次按下当成点在标题栏上」的系统移动循环（winit 在 Windows 上 post `WM_NCLBUTTONDOWN/HTCAPTION`），无边框窗口上并不可靠；只有一条窄空白带能拖也让人以为窗口拖不动。现在 header 整体套一层 `mouse_area`（按钮先拿到事件，所以点 ✕ / — 不会误触发拖动），非 Windows 继续用 `window::drag`，Windows 走手动移动：按下时 `window::position` 取窗口位置，之后每个 `CursorMoved` 按增量 `window::move_to`，松开（`ButtonReleased`）结束；鼠标订阅只在拖动期间挂上，空闲时不会为每次移动唤醒应用。右下角 `◢` 仍走 `window::drag_resize`。Linux/macOS 保留系统标题栏，拖拽与缩放交给窗口管理器。
-- **缩放也走同一套**：主界面右下角 `◢` 一直可用；面板的三个手柄只在编辑模式下出现。Windows 上按增量改尺寸（`window::size` 取初值 → 每个 `CursorMoved` 调 `window::resize`，夹到最小尺寸），Linux/macOS 仍用 `window::drag_resize` 把缩放交给合成器。
-- **`exit_on_close_request` 必须显式关掉**：它默认是 `true`，此时 iced 收到 `WM_CLOSE` 就**自己把窗口关掉了**，应用再调 `window::minimize` 也来不及 —— 表现就是「窗口和任务栏图标都没了，但进程还在任务管理器里」。主界面、面板窗口、设置弹窗三处都设为 `false`，关闭动作完全由应用决定（最小化 / 退出 / 取下面板）。
+「用系统标题栏、但把样式改成和应用一致」在各平台能做到的程度完全不同：
+
+| 平台 | 标题栏由谁画 | 应用能改什么 |
+| --- | --- | --- |
+| Windows 10 | DWM | 只能切深/浅（`DWMWA_USE_IMMERSIVE_DARK_MODE`）；字体、按钮样式不能改 |
+| Windows 11 | DWM | 深浅 + 标题栏色 / 文字色 / 边框色（`DWMWA_CAPTION_COLOR` 等）；按钮布局仍不能改 |
+| macOS | AppKit | 颜色**不能改**；可以把标题栏设成透明、内容延伸到标题栏下，让红绿灯浮在自绘 header 上 |
+| Linux X11 | 窗口管理器 | 完全由 WM 主题决定，应用无权修改 |
+| Linux Wayland | 客户端自己画（winit 用 `sctk-adwaita`） | 样式写死在库里，只有「画」或「不画」两个选项 |
+
+再加上 iced 0.14 不向应用暴露 `HWND` / `NSWindow`，调上面那些属性得先按标题找窗口句柄，
+属于易碎的黑魔法。所以结论是：**三平台一致的标题栏只能自绘** —— 主界面
+`decorations: false`，系统装饰全关，header 自己顶班。丢掉的和补回来的：
+
+| 系统能力 | 现在的做法 |
+| --- | --- |
+| 标题栏拖动 | header 整体是拖动区（`window::drag`；Windows 走增量 `window::move_to`） |
+| 双击标题栏最大化 | header 双击 / `▢` 按钮 → `window::is_maximized` + `window::maximize` |
+| `— / ▢ / ✕` | header 自绘；✕ 永远 `iced::exit()` |
+| 边框缩放 | `resize_borders()` 沿四边四角铺透明 `mouse_area` 条，主界面与面板共用 |
+| Aero Snap、`Alt+Space` 系统菜单 | **未实现**：要接 `WM_NCCALCSIZE` / `WM_SYSCOMMAND`，winit 没有钩子 |
+
+实现细节：
+
+- **Windows 上拖动是自己算的**：`window::drag` 走「把这次按下当成点在标题栏上」的系统移动循环
+  （winit 在 Windows 上 post `WM_NCLBUTTONDOWN/HTCAPTION`），无边框窗口上并不可靠。按下时
+  `window::position` 取窗口位置，之后每个 `CursorMoved` 按增量 `window::move_to`；拖右下/右侧
+  时同理用 `window::size` + `window::resize`。Linux/macOS 仍交给合成器（`window::drag` /
+  `window::drag_resize`）。鼠标订阅只在拖动期间挂上，空闲时不会为每次移动唤醒应用。
+- **`exit_on_close_request` 必须显式关掉**：它默认是 `true`，此时 iced 收到 `WM_CLOSE` 就
+  **自己把窗口关掉了**，应用再调 `window::minimize` 也来不及 —— 表现就是「窗口和任务栏图标都
+  没了，但进程还在任务管理器里」。主界面、面板窗口、弹窗都设为 `false`，关闭动作完全由应用决定
+  （收进托盘 / 退出 / 取下面板）。
+
 #### 插件安装的依赖选择
 
 | 依赖 | 用途 | 为什么不换 |

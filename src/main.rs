@@ -252,6 +252,8 @@ pub enum Message {
     Geometry(window::Id, Option<Point>, Option<Size>),
     /// Minimize a window (the main window; panels do not minimize themselves).
     Minimize(window::Id),
+    /// Maximize / restore the main window (own header button, double-click).
+    ToggleMaximize(window::Id),
     /// Hide/show every mounted panel without unmounting it.
     SetPanelsHidden(bool),
     CloseAllPanels,
@@ -591,6 +593,8 @@ impl App {
             }
             Message::SaveSettings => self.save_settings(),
             Message::Minimize(window) => window::minimize(window, true),
+            Message::ToggleMaximize(window) => window::is_maximized(window)
+                .then(move |maximized| window::maximize(window, !maximized)),
             Message::SetPanelsHidden(hidden) => self.set_panels_hidden(hidden),
             Message::CloseAllPanels => self.close_all_panels(),
             Message::ToggleAutostart => self.toggle_autostart(),

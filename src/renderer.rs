@@ -121,9 +121,17 @@ fn main_header(app: &App) -> Element<'_, Message> {
     let mut bar = bar;
 
     if let Some(window) = app.main_window {
+        // A decoration-less window has no ✕/▢/— of its own, so the header
+        // carries them. Maximize is here because the OS double-click title bar
+        // gesture would otherwise be unavailable.
         bar = bar.push(
             button(text("—").size(13))
                 .on_press(Message::Minimize(window))
+                .padding(4),
+        );
+        bar = bar.push(
+            button(text("▢").size(13))
+                .on_press(Message::ToggleMaximize(window))
                 .padding(4),
         );
     }
@@ -137,6 +145,9 @@ fn main_header(app: &App) -> Element<'_, Message> {
     match app.main_window {
         Some(window) => mouse_area(bar)
             .on_press(Message::DragMain(window))
+            // Double-clicking a title bar maximizes it; a decoration-less window
+            // has to ask for that itself.
+            .on_double_click(Message::ToggleMaximize(window))
             .interaction(iced::mouse::Interaction::Grab)
             .into(),
         None => bar.into(),
