@@ -12,7 +12,7 @@
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
 
@@ -215,21 +215,60 @@ pub(crate) fn fetch(url: &str, dest: &Path) -> Result<()> {
 
 /// 下载一个 URL 到内存，上限由调用方给。
 pub(crate) fn fetch_bytes(url: &str, limit: u64) -> Result<Vec<u8>> {
+    fetch_bytes_with(url, limit, None)
+}
+
+/// 同 [`fetch_bytes`]，但可以带一个 Bearer token（GitHub API 匿名只有 60 次/小时）。
+pub(crate) fn fetch_bytes_with(url: &str, limit: u64, token: Option<&str>) -> Result<Vec<u8>> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         bail!("下载地址要以 http:// 或 https:// 开头");
     }
 
-    let bytes = ureq::get(url)
-        .header("User-Agent", "terrazzo-panel")
-        .call()
-        .with_context(|| format!("下载 {url} 失败"))?
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        // 状态码自己读：GitHub 的 403 多半是限流，和"文件没了"要说不一样的话。
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(60)))
+        .build()
+        .into();
+
+    let mut request = agent.get(url).header("User-Agent", "terrazzo-panel");
+    if let Some(token) = token {
+        request = request.header("Authorization", &format!("Bearer {token}"));
+    }
+
+    let mut response = request.call().with_context(|| format!("下载 {url} 失败"))?;
+    let status = response.status().as_u16();
+
+    if !(200..300).contains(&status) {
+        let remaining = response
+            .headers()
+            .get("x-ratelimit-remaining")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("-")
+            .to_owned();
+        bail!("{}", status_error(url, status, &remaining));
+    }
+
+    response
         .body_mut()
         .with_config()
         .limit(limit)
         .read_to_vec()
-        .with_context(|| format!("读取 {url} 的响应体失败"))?;
+        .with_context(|| format!("读取 {url} 的响应体失败"))
+}
 
-    Ok(bytes)
+/// 把 HTTP 状态码翻译成能照着做的错误信息。
+fn status_error(url: &str, status: u16, rate_limit_remaining: &str) -> String {
+    match status {
+        401 => format!("{url} 返回 401：凭据无效（检查 TERRAZZO_UPDATE_TOKEN）"),
+        403 | 429 if rate_limit_remaining == "0" => format!(
+            "{url} 返回 {status}：GitHub API 限流（匿名每小时 60 次），稍后再试，\
+             或设置 TERRAZZO_UPDATE_TOKEN 提高额度"
+        ),
+        403 | 429 => format!("{url} 返回 {status}：请求被拒绝（可能是限流）"),
+        404 => format!("{url} 返回 404：找不到（仓库或发行版不存在）"),
+        other => format!("{url} 返回 {other}"),
+    }
 }
 
 /// A temporary directory that cleans itself up, so a failed install leaves no

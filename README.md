@@ -131,15 +131,28 @@ WIT 不支持递归类型，所以嵌套用**扁平 arena + 索引**表达：`ui
 设置 tab 底部两张卡片：
 
 - **关于**：版本（`version::current()`）、平台、发布产物名、仓库与协议、日志路径。
-- **更新**：检查更新 / 立即更新，以及一行状态（已是最新 / 有新版 / 下载中 / 结果）。
+- **更新**：通道（稳定版 / 预览版）、检查更新 / 立即更新，以及一行状态（已是最新 / 有新版 / 下载中 / 结果）。
+
+**两个通道**：本项目同时发 `vX.Y.Z`（稳定 / 补丁）和 `vX.Y.Z-preview.N`（预览）。
+
+| 通道 | 取哪个 release | 说明 |
+| --- | --- | --- |
+| 稳定版 | 只认 `!is_prerelease()` | 预览版被当成不存在 |
+| 预览版（默认） | 两者都算，按 SemVer 取最大 | 至今只发过预览版，稳定通道会一直显示「已是最新」 |
+
+通道存在 `host.json` 的 `update_channel` 字段里，切换后旧的检查结论会作废（状态回到「还没检查过」）。
+
+GitHub API 匿名只有 **60 次/小时**，超了返回 403。错误信息会直接说明是限流而不是"没网"；想提高
+额度可以给进程设置 `TERRAZZO_UPDATE_TOKEN`（或 `GITHUB_TOKEN`），请求会带上 Bearer。
 
 版本号是**编译期注入**的：发布流水线把 tag 名通过 `PANEL_HOST_VERSION` 传给
 `cargo build`，`version::current()` 优先读它，本地构建才退回 `CARGO_PKG_VERSION`。
 否则所有构建都是 `0.0.1`，连"自己是 preview.12"都说不清，检查更新就永远对不上。
 
 检查读的是 GitHub Releases **列表**接口而不是 `/releases/latest`：后者只给最新正式
-版，而本项目主要靠 `-preview.N` 发版，用它永远看不到新版。比较用 `Tag` 的 SemVer
-规则（与 `tag-tool` 共用 `src/version.rs`），预发布只在同 core 版本内比较。
+版，用它就永远拿不到预览版（而本项目主要靠预览版发版）。列表拉回来后按通道过滤，
+再用 `Tag` 的 SemVer 规则取最大（与 `tag-tool` 共用 `src/version.rs`），预发布只在
+同 core 版本内比较。
 
 更新流程：按本平台 target 找产物（`panel-host-*-<target>.tar.gz|zip`）→ 连同
 `.sha256` 一起下载 → 校验 → 解包 → 找到 `panel-host[.exe]` → 替换当前可执行文件。

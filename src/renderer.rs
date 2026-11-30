@@ -585,9 +585,16 @@ fn update_card(app: &App) -> Element<'_, Message> {
         UpdateState::Idle => "还没检查过。".to_owned(),
         UpdateState::Checking => "正在检查 GitHub 上的发布记录…".to_owned(),
         UpdateState::UpToDate(Some(latest)) => {
-            format!("已是最新（远端最新 {}）。", latest)
+            format!(
+                "已是最新（{} 通道最新的是 {}）。",
+                app.prefs.update_channel.label(),
+                latest
+            )
         }
-        UpdateState::UpToDate(None) => "已是最新（远端还没有发行记录）。".to_owned(),
+        UpdateState::UpToDate(None) => format!(
+            "已是最新（{} 通道上还没有发行记录）。",
+            app.prefs.update_channel.label()
+        ),
         UpdateState::Available(release) => format!(
             "有新版本 {}（当前 {}）。更新会下载 {} 平台的产物，校验 sha256 后替换当前可执行文件。",
             release.tag,
@@ -623,8 +630,29 @@ fn update_card(app: &App) -> Element<'_, Message> {
         column![
             text("更新").size(14),
             setting_row(
+                "通道",
+                "稳定版只认 vX.Y.Z；预览版连 vX.Y.Z-preview.N 一起比。这个项目目前只发过预览版，所以默认走预览通道。",
+                row![
+                    radio(
+                        "稳定版",
+                        prefs::UpdateChannel::Stable,
+                        Some(app.prefs.update_channel),
+                        Message::SetUpdateChannel
+                    ),
+                    radio(
+                        "预览版",
+                        prefs::UpdateChannel::Preview,
+                        Some(app.prefs.update_channel),
+                        Message::SetUpdateChannel
+                    ),
+                ]
+                .spacing(16)
+                .align_y(Alignment::Center)
+                .into(),
+            ),
+            setting_row(
                 "版本",
-                "检查更新读的是 GitHub Releases 列表（含 preview 版本）；更新会下载本平台产物、校验发布时附带的 sha256，然后替换正在运行的可执行文件。",
+                "检查更新读的是 GitHub Releases 列表；更新会下载本平台产物、校验发布时附带的 sha256，然后替换正在运行的可执行文件。",
                 actions.into(),
             ),
             text(status).size(11).style(muted_text),

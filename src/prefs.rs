@@ -30,6 +30,33 @@ pub enum ThemeMode {
     System,
 }
 
+/// 更新通道。
+///
+/// 这个项目同时发两种 tag：`vX.Y.Z`（稳定 / 补丁）和 `vX.Y.Z-preview.N`（预览）。
+/// 稳定通道只认前者，预览通道两者都要（谁新用谁）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateChannel {
+    Stable,
+    /// 默认预览：到现在为止只有预览版发布过，选稳定通道会一直显示「已是最新」。
+    #[default]
+    Preview,
+}
+
+impl UpdateChannel {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stable => "稳定版",
+            Self::Preview => "预览版",
+        }
+    }
+
+    /// 这个通道是否接受预发布版本。
+    pub fn allows_prerelease(self) -> bool {
+        matches!(self, Self::Preview)
+    }
+}
+
 impl ThemeMode {
     pub fn label(self) -> &'static str {
         match self {
@@ -57,6 +84,9 @@ pub struct HostPrefs {
     /// window and every desktop panel.
     #[serde(default)]
     pub theme: ThemeMode,
+    /// Which release channel 检查更新 looks at.
+    #[serde(default)]
+    pub update_channel: UpdateChannel,
 }
 
 pub fn path() -> PathBuf {
@@ -175,6 +205,7 @@ mod tests {
             start_minimized: true,
             close_minimizes: true,
             theme: ThemeMode::Light,
+            update_channel: UpdateChannel::Stable,
         };
         let raw = serde_json::to_string(&prefs).unwrap();
         let parsed: HostPrefs = serde_json::from_str(&raw).unwrap();
@@ -182,6 +213,7 @@ mod tests {
         assert!(parsed.start_minimized);
         assert!(parsed.close_minimizes);
         assert_eq!(parsed.theme, ThemeMode::Light);
+        assert_eq!(parsed.update_channel, UpdateChannel::Stable);
 
         // Missing fields must default to "off" so an older host.json still loads.
         let parsed: HostPrefs = serde_json::from_str("{}").unwrap();
@@ -189,5 +221,6 @@ mod tests {
         assert!(!parsed.start_minimized);
         assert!(!parsed.close_minimizes);
         assert_eq!(parsed.theme, ThemeMode::System);
+        assert_eq!(parsed.update_channel, UpdateChannel::Preview);
     }
 }

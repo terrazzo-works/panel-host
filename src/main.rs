@@ -285,6 +285,8 @@ pub enum Message {
     /// 下载并替换当前可执行文件。
     InstallUpdate,
     UpdateInstalled(Result<String, String>),
+    /// 切换更新通道（稳定版 / 预览版）。
+    SetUpdateChannel(prefs::UpdateChannel),
     /// Open / close the 添加插件 dialog window.
     OpenInstallDialog,
     CloseInstallDialog,
@@ -486,16 +488,29 @@ impl App {
             }
             Message::CheckUpdate => {
                 self.update = UpdateState::Checking;
-                info!(api = update::api_base(), "checking for updates");
+                let channel = self.prefs.update_channel;
+                info!(
+                    api = update::api_base(),
+                    channel = channel.label(),
+                    "checking for updates"
+                );
                 Task::perform(
-                    async {
+                    async move {
                         // ureq 是阻塞的：挪到阻塞线程池，别把 tick 一起憋住。
-                        tokio::task::spawn_blocking(update::check)
+                        tokio::task::spawn_blocking(move || update::check(channel))
                             .await
                             .unwrap_or_else(|err| Err(format!("更新检查线程失败：{err}")))
                     },
                     Message::UpdateChecked,
                 )
+            }
+            Message::SetUpdateChannel(channel) => {
+                self.prefs.update_channel = channel;
+                self.save_prefs();
+                // 通道变了，旧的结论就不成立了。
+                self.update = UpdateState::Idle;
+                info!(channel = channel.label(), "update channel changed");
+                Task::none()
             }
             Message::UpdateChecked(Ok(checked)) => {
                 self.update = match checked.newer() {

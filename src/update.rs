@@ -17,6 +17,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::install;
+use crate::prefs::UpdateChannel;
 use crate::version::{self, Tag};
 
 /// 默认查 `terrazzo-works/panel-host` 的 releases。
@@ -62,25 +63,37 @@ impl Checked {
     }
 }
 
-pub fn check() -> Result<Checked, String> {
-    check_at(&api_base()).map_err(|err| format!("{err:#}"))
+pub fn check(channel: UpdateChannel) -> Result<Checked, String> {
+    check_at(&api_base(), channel).map_err(|err| format!("{err:#}"))
 }
 
-fn check_at(api: &str) -> Result<Checked> {
+fn check_at(api: &str, channel: UpdateChannel) -> Result<Checked> {
     let url = format!("{api}/releases?per_page=50");
-    let body = install::fetch_bytes(&url, MAX_JSON).context("读取 releases 失败")?;
+    let body = install::fetch_bytes_with(&url, MAX_JSON, token().as_deref())
+        .context("读取 releases 失败")?;
     let json: Value = serde_json::from_slice(&body).context("releases 不是合法的 JSON")?;
     let list = json.as_array().context("releases 应该是一个数组")?;
 
-    let latest = list
-        .iter()
-        .filter_map(parse_release)
-        .max_by(|a, b| a.tag.cmp(&b.tag));
-
     Ok(Checked {
         current: version::current(),
-        latest,
+        latest: newest(list, channel),
     })
+}
+
+/// 可选的 GitHub token：匿名 API 每小时只有 60 次，装了很多面板反复点会碰到。
+fn token() -> Option<String> {
+    std::env::var("TERRAZZO_UPDATE_TOKEN")
+        .or_else(|_| std::env::var("GITHUB_TOKEN"))
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+}
+
+/// 通道过滤 + 取最大。稳定通道直接把预发布当不存在。
+fn newest(list: &[Value], channel: UpdateChannel) -> Option<Release> {
+    list.iter()
+        .filter_map(parse_release)
+        .filter(|release| channel.allows_prerelease() || !release.tag.is_prerelease())
+        .max_by(|a, b| a.tag.cmp(&b.tag))
 }
 
 /// 解析单个 release。草稿和不合规的 tag 直接跳过 —— 列表里混进别的东西不该让
@@ -313,6 +326,38 @@ mod tests {
         let latest = parsed.into_iter().max_by(|a, b| a.tag.cmp(&b.tag)).unwrap();
         assert_eq!(latest.tag, Tag::parse("v0.0.1-preview.10").unwrap());
         assert_eq!(latest.url, "b");
+    }
+
+    #[test]
+    fn the_stable_channel_ignores_previews() {
+        let json: Value = serde_json::from_str(
+            r#"[
+                {"tag_name":"v0.1.0","html_url":"stable","assets":[]},
+                {"tag_name":"v0.2.0-preview.3","html_url":"preview","assets":[]},
+                {"tag_name":"v0.2.0-preview.10","html_url":"preview-10","assets":[]}
+            ]"#,
+        )
+        .unwrap();
+        let list = json.as_array().unwrap();
+
+        assert_eq!(
+            newest(list, UpdateChannel::Stable).map(|release| release.tag.to_string()),
+            Some("v0.1.0".to_owned())
+        );
+        assert_eq!(
+            newest(list, UpdateChannel::Preview).map(|release| release.tag.to_string()),
+            Some("v0.2.0-preview.10".to_owned()),
+            "预览通道要同时考虑稳定版和预览版，按 SemVer 取最大"
+        );
+    }
+
+    #[test]
+    fn a_channel_without_releases_reports_nothing() {
+        let json: Value =
+            serde_json::from_str(r#"[{"tag_name":"v0.2.0-preview.3","html_url":"p","assets":[]}]"#)
+                .unwrap();
+
+        assert!(newest(json.as_array().unwrap(), UpdateChannel::Stable).is_none());
     }
 
     #[test]
