@@ -20,8 +20,11 @@ anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # 插件安装：原生文件/目录选择 + http 下载 + 解包。rfd 走 XDG portal 而不是
-# GTK3，交叉编译时不用装 gtk 开发包。
-rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+# GTK3，交叉编译时不用装 gtk 开发包。portal 后端必须选一个 runtime，这里用
+# async-std 而不是 tokio：ashpd 会把 `zbus/tokio` 打开，而 zbus 的 tokio 执行器
+# 要求调用线程里有 Tokio reactor —— ksni（托盘）在自己的线程里跑，没有 reactor，
+# 会直接 panic。
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 tar = "0.4"
 flate2 = "1"

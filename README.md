@@ -132,9 +132,9 @@ WIT 不支持递归类型，所以嵌套用**扁平 arena + 索引**表达：`ui
 
 | 依赖 | 用途 | 为什么不换 |
 | --- | --- | --- |
-| `rfd`（`xdg-portal` + `tokio`） | 系统文件 / 目录选择器 | 走 XDG portal 而不是 GTK3，交叉编译不用装 gtk 开发包 |
+| `rfd`（`xdg-portal` + `async-std`） | 系统文件 / 目录选择器 | 走 XDG portal 而不是 GTK3，交叉编译不用装 gtk 开发包；**不用 tokio** —— 那会经 ashpd 打开 `zbus/tokio`，而 ksni（托盘）在自己的线程里没有 reactor，会 panic |
 | `ureq`（`rustls`，aarch64 Windows 用系统 TLS） | 下载 `http(s)` 压缩包 | 纯阻塞 API，跑在 `spawn_blocking` 上，不碰 iced 的事件循环；aarch64 Windows 的 ring 汇编在 cargo-xwin 下编不过，该目标改用 SChannel |
-| `tray-icon`（`ksni`） | 右下角的托盘图标 | `ksni` 是纯 Rust 的 StatusNotifierItem，Linux 上不需要 GTK |
+| `tray-icon`（`ksni`） | 右下角的托盘图标 | `ksni` 是纯 Rust 的 StatusNotifierItem，Linux 上不需要 GTK；依赖 zbus 的 async-io 执行器 |
 | `zip` + `tar` + `flate2` | 解包 `.zip` / `.tar.gz` / `.tar` | 纯 Rust，无系统库 |
 | `walk` 目录 | 认根：根目录或单层子目录有 `plugin.json` | 覆盖 GitHub 打的 `repo-main/` 包 |
 
