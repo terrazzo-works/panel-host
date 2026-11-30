@@ -7,15 +7,50 @@
 //! * X11：`_NET_WM_WINDOW_TYPE_UTILITY` 加上显式的 `_NET_WM_STATE_SKIP_TASKBAR`
 //!   / `_NET_WM_STATE_SKIP_PAGER`。不指望 WM 从类型推断 —— KWin、Mutter、
 //!   Openbox、Xfwm 的推断规则各不相同。
-//! * Wayland：协议里没有 taskbar / pager 的概念，也没有等价的请求，所以什么都
-//!   不做，面板仍会出现在 compositor 的窗口列表里。macOS 同理：⌘Tab 列的是
-//!   应用而不是窗口，无需处理。
+//! * Wayland：**做不到**。`xdg_toplevel` 没有 skip-taskbar 之类的请求，winit 的
+//!   Wayland 后端连 `set_window_level` 都是空函数，所以面板照样会出现在任务栏和
+//!   Alt+Tab 里（“最上层/最下层”也一并无效）。真要做到只能把面板做成
+//!   wlr-layer-shell surface，那是另一套窗口实现，winit 不支持。
+//!   想要这个行为的用户可以用 [`select_backend`] 切到 X11（XWayland）。
+//! * macOS：⌘Tab 列的是应用而不是窗口，无需处理。
 
 use iced::window;
 use iced::window::raw_window_handle::RawWindowHandle;
 use iced::Task;
 
 use crate::Message;
+
+/// 在 event loop 创建**之前**选后端。
+///
+/// `TERRAZZO_X11=1`（或 `TERRAZZO_BACKEND=x11`）并且有 `DISPLAY` 时，把
+/// `WAYLAND_DISPLAY` 摘掉：winit 自己就是按这个变量选后端的，看不到它就会走
+/// X11（一般是 XWayland）。没有 `DISPLAY` 就什么也不做，免得把窗口弄没。
+pub fn select_backend() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+
+    if !x11_requested(
+        std::env::var("TERRAZZO_X11").ok().as_deref(),
+        std::env::var("TERRAZZO_BACKEND").ok().as_deref(),
+    ) {
+        return;
+    }
+
+    if std::env::var_os("DISPLAY").is_some() {
+        std::env::remove_var("WAYLAND_DISPLAY");
+        tracing::info!("TERRAZZO_X11 要求 X11：已忽略 WAYLAND_DISPLAY，面板才能离开任务栏/Alt+Tab");
+    } else {
+        tracing::warn!("TERRAZZO_X11 要求 X11，但 DISPLAY 没设置，只能继续用 Wayland");
+    }
+}
+
+/// 环境变量到“要不要 X11”的换算（单独拆出来，便于测试）。
+fn x11_requested(x11: Option<&str>, backend: Option<&str>) -> bool {
+    let truthy = |value: &str| !matches!(value.trim(), "" | "0" | "false" | "no");
+
+    x11.is_some_and(truthy) || backend.is_some_and(|value| value.trim().eq_ignore_ascii_case("x11"))
+}
 
 /// Marks `id` as desktop furniture instead of an application window.
 ///
@@ -35,6 +70,12 @@ pub fn off_taskbar(id: window::Id) -> Task<Message> {
             RawWindowHandle::Xcb(raw) => x11::apply(raw.window.get()),
             #[cfg(windows)]
             RawWindowHandle::Win32(raw) => win32::apply(raw.hwnd.get()),
+            RawWindowHandle::Wayland(_) => {
+                tracing::info!(
+                    ?id,
+                    "Wayland 无法让窗口离开任务栏/Alt+Tab；需要的话用 TERRAZZO_X11=1 跑在 X11 上"
+                );
+            }
             _ => {}
         }
     })
@@ -128,5 +169,23 @@ mod win32 {
             let ex_style = (ex_style | WS_EX_TOOLWINDOW as isize) & !(WS_EX_APPWINDOW as isize);
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_x11_switch_understands_the_useful_spellings() {
+        assert!(x11_requested(Some("1"), None));
+        assert!(x11_requested(Some("true"), None));
+        assert!(x11_requested(None, Some("x11")));
+        assert!(x11_requested(None, Some("X11")));
+
+        assert!(!x11_requested(None, None));
+        assert!(!x11_requested(Some("0"), None));
+        assert!(!x11_requested(Some(""), None));
+        assert!(!x11_requested(None, Some("wayland")));
     }
 }

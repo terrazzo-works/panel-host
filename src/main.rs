@@ -64,6 +64,12 @@ const PANEL_MIN_SIZE: Size = Size {
     height: 140.0,
 };
 
+/// 面板窗口的 application_id（Wayland 的 app_id / X11 的 WM_CLASS）。
+///
+/// 和主界面分开，是为了让合成器的窗口规则能只针对面板 —— Wayland 下这是把面板
+/// 从任务栏与 Alt+Tab 里摘掉的唯一办法（协议没有 skip-taskbar 请求）。
+const PANEL_APPLICATION_ID: &str = "works.terrazzo.panel";
+
 fn main() -> iced::Result {
     // 日志同时进 stderr、/ 文件（$XDG_STATE_HOME/terrazzo/logs）和主界面
     // 「日志」tab 的环形缓冲。Windows 的 release 构建没有控制台，文件是唯一的
@@ -71,6 +77,9 @@ fn main() -> iced::Result {
     logging::init();
     // 上一次自我更新留在旁边的旧二进制，现在可以删了（Windows 专用，其它平台是空操作）。
     update::cleanup_previous();
+
+    // 必须在 event loop 创建之前：winit 是按环境变量选后端的，事后没法改。
+    desktop::select_backend();
 
     iced::daemon(App::boot, App::update, view)
         .title("Terrazzo Panel")
@@ -960,6 +969,15 @@ impl App {
             // Closing a panel is bookkeeping (unmount + persist), not a window
             // destruction raced with the runtime.
             exit_on_close_request: false,
+            // Linux：面板单独一个 application_id（= X11 的 WM_CLASS / Wayland 的
+            // app_id）。这样合成器的窗口规则（例如 KWin 的「跳过任务栏」「跳过
+            // 切换器」）可以只命中面板，不会连主界面一起藏掉 —— 在 Wayland 上这是
+            // 让面板离开任务栏/Alt+Tab 的唯一途径，协议本身没有对应请求。
+            #[cfg(target_os = "linux")]
+            platform_specific: iced::window::settings::PlatformSpecific {
+                application_id: PANEL_APPLICATION_ID.to_owned(),
+                ..Default::default()
+            },
             ..window::Settings::default()
         };
 

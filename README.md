@@ -263,8 +263,20 @@ muted / danger`），**所有**颜色都从它取，浅色与深色各一套；�
   - Windows：`WS_EX_TOOLWINDOW`（同时清掉 `WS_EX_APPWINDOW`）；
   - X11：`_NET_WM_WINDOW_TYPE_UTILITY` + `_NET_WM_STATE_SKIP_TASKBAR/SKIP_PAGER`
     （用 `x11rb` 直接发请求，不依赖 libX11）；
-  - **Wayland 没有对应协议**，这一条在 Wayland 会话里不生效，面板仍会出现在合成器的
-    窗口列表里；macOS 的 ⌘Tab 列的是应用而不是窗口，无需处理。
+  - macOS：⌘Tab 列的是应用而不是窗口，无需处理；
+  - **Wayland 做不到**：`xdg_toplevel` 没有 skip-taskbar 之类的请求，winit 的
+    Wayland 后端里 `set_window_level` 干脆是个空函数（所以「最上层/最下层」在
+    Wayland 上也不生效）。要让面板做成真正的桌面图层只能用 wlr-layer-shell，
+    那是自带一套 surface 的实现，winit 不支持。
+
+    Wayland 会话里有两条出路：
+    1. **跑在 X11 上**（XWayland 一般都有）：`TERRAZZO_X11=1 panel-host`
+       （等价 `TERRAZZO_BACKEND=x11`）。宿主会在创建 event loop 之前摘掉
+       `WAYLAND_DISPLAY`，上面那套 X11 提示随即生效，「最上层/最下层」也跟着恢复。
+    2. **给面板写一条合成器窗口规则**：面板窗口的 application_id 是
+       `works.terrazzo.panel`（与主界面分开）。KWin 里加一条规则，匹配
+       「Window class = works.terrazzo.panel」，勾上 *Skip taskbar* 与
+       *Skip switcher* 即可；主界面不受影响。
 - **收进右下角之后**：托盘图标右键有菜单 —— 显示主界面 / 显示所有面板 / 隐藏所有面板 /
   退出；左键仍然是“回到主界面”。
 
