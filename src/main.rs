@@ -271,6 +271,10 @@ pub enum Message {
     ClosePanelDialog,
     CreatePanel(String),
     SetPanelKind(usize, String),
+    /// 面板窗口标题（主界面里直接改）。
+    RenamePanel(usize, String),
+    /// 显隐面板窗口的标题行。
+    TogglePanelTitle(usize),
     /// Stacking order of a panel: 最上层 / 最下层.
     SetPanelLayer(usize, PanelLayer),
     RemovePanel(usize),
@@ -379,9 +383,8 @@ impl App {
             .map(|plugin| (plugin.manifest.id.clone(), load_config(plugin)))
             .collect();
 
-        let panel_config = panels::load();
+        let mut panel_config = panels::load();
         let cursors = vec![0; panel_config.panels.len()];
-
         let now = Instant::now();
         let next_rotation = now + Duration::from_secs(panel_config.rotation_secs);
         let mut scheduler = Scheduler::new(plugins, now);
@@ -395,6 +398,27 @@ impl App {
             if disabled {
                 scheduler.set_enabled(index, false, now);
             }
+        }
+
+        // v0 → v1：旧语义里「不选插件」等于「显示全部已启用插件」，现在等于「一个
+        // 都不选」。老配置在这里按旧语义展开一次再写回，否则升级后用户的面板会突
+        // 然变成空的。
+        if panel_config.version < panels::CURRENT_VERSION {
+            let all: Vec<String> = scheduler
+                .slots()
+                .iter()
+                .filter(|slot| slot.enabled)
+                .map(|slot| slot.id().to_owned())
+                .collect();
+
+            let expanded = panel_config.migrate_empty_selection(&all);
+            if let Err(err) = panels::save(&panel_config) {
+                warn!(%err, "failed to migrate panels.json");
+            }
+            info!(
+                expanded,
+                "panels.json migrated: an empty selection no longer means \"all\""
+            );
         }
 
         let mut app = App {
@@ -688,6 +712,22 @@ impl App {
                 Task::none()
             }
             Message::SetPanelLayer(index, layer) => self.set_panel_layer(index, layer),
+            Message::RenamePanel(index, name) => {
+                if let Some(panel) = self.panels.panels.get_mut(index) {
+                    // 空名字留给渲染层处理（sanitised 会在下次加载时补一个），这里
+                    // 只把用户的输入原样存下。
+                    panel.name = name;
+                }
+                self.persist_panels();
+                Task::none()
+            }
+            Message::TogglePanelTitle(index) => {
+                if let Some(panel) = self.panels.panels.get_mut(index) {
+                    panel.title_hidden = !panel.title_hidden;
+                }
+                self.persist_panels();
+                Task::none()
+            }
             Message::RemovePanel(index) => self.remove_panel(index),
             Message::CloseSettings => self.close_settings(),
             Message::TogglePlugin(index) => {
@@ -1063,20 +1103,12 @@ impl App {
     pub fn panel_plugins(&self, panel: &panels::PanelSpec) -> Vec<usize> {
         let slots = self.scheduler.slots();
 
-        if panel.plugins.is_empty() {
-            slots
-                .iter()
-                .enumerate()
-                .filter(|(_, slot)| slot.enabled)
-                .map(|(index, _)| index)
-                .collect()
-        } else {
-            panel
-                .plugins
-                .iter()
-                .filter_map(|id| slots.iter().position(|slot| slot.id() == id))
-                .collect()
-        }
+        // 空选择就是「什么都没选」。面板刚建出来时是空的，由用户自己勾。
+        panel
+            .plugins
+            .iter()
+            .filter_map(|id| slots.iter().position(|slot| slot.id() == id))
+            .collect()
     }
 
     /// Changes a panel's stacking order, live if it is mounted.

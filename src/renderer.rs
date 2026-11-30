@@ -810,7 +810,11 @@ fn panel_list(app: &App) -> Element<'_, Message> {
             container(
                 column![
                     row![
-                        text(panel.name.clone()).size(13),
+                        text_input("面板名称", panel.name.as_str())
+                            .on_input(move |name| Message::RenamePanel(index, name))
+                            .size(13)
+                            .padding([4, 8])
+                            .width(Length::Fixed(180.0)),
                         text(app.kinds.get(&panel.kind).label())
                             .size(10)
                             .style(muted_text),
@@ -828,6 +832,13 @@ fn panel_list(app: &App) -> Element<'_, Message> {
                     .align_y(iced::Alignment::Center),
                     kind_chips(app, index, &panel.kind),
                     layer_chips(index, panel.layer),
+                    setting_row(
+                        "显示标题",
+                        "面板窗口顶部的标题行（和底部状态行）。关掉之后面板上只剩插件自己渲染的内容；编辑模式仍会显示，因为拖动靠它。",
+                        toggler(!panel.title_hidden)
+                            .on_toggle(move |_| Message::TogglePanelTitle(index))
+                            .into(),
+                    ),
                     setting_row(
                         "透明度",
                         "面板窗口的不透明度。面板本身不再提供调色板，所有调节都在这里。",
@@ -929,13 +940,21 @@ fn panel_window(app: &App, index: usize, window: window::Id) -> Element<'_, Mess
 
     let editing = app.editing.contains(&window);
 
-    let content = column![panel_header(app, index, window, editing)]
-        .spacing(10)
-        .width(Length::Fill)
-        .push(body)
-        .push(panel_footer(app, index))
-        .width(Length::Fill)
-        .height(Length::Fill);
+    // 标题行（和底部状态行）是宿主加的壳：可以关掉。编辑模式例外 —— 拖动要靠它，
+    // 否则隐藏标题之后面板就没法移动了。
+    let show_chrome = !panel.title_hidden || editing;
+
+    let mut content = column![].spacing(10).width(Length::Fill);
+
+    if show_chrome {
+        content = content.push(panel_header(app, index, window, editing));
+    }
+
+    content = content.push(body).width(Length::Fill).height(Length::Fill);
+
+    if show_chrome {
+        content = content.push(panel_footer(app, index));
+    }
 
     let alpha = panel.opacity;
 

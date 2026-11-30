@@ -1,9 +1,11 @@
 //! Panel model.
 //!
 //! Every panel is an independent desktop window: it is *mounted* (window open)
-//! or not, remembers its own geometry/opacity, and selects the plugins it shows
-//! (empty selection = every enabled plugin). A panel may rotate through its
-//! plugins instead of stacking them.
+//! or not, remembers its own geometry/opacity, and selects the plugins it shows.
+//! An empty selection means **no plugins**; it used to mean "every enabled
+//! plugin", which made a freshly created panel dump the whole collection onto the
+//! desktop (see [`PanelsConfig::version`] for how old configs are migrated).
+//! A panel may rotate through its plugins instead of stacking them.
 
 use std::fs;
 use std::path::PathBuf;
@@ -16,6 +18,9 @@ use crate::manifest;
 /// Serialized id of the kind used when nothing else is specified.
 pub const DEFAULT_KIND: &str = "carousel";
 
+/// 当前 `panels.json` 的 schema 版本，见 [`PanelsConfig::version`]。
+pub const CURRENT_VERSION: u32 = 1;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PanelSpec {
     /// Stable id: maps this panel to its desktop window.
@@ -27,7 +32,8 @@ pub struct PanelSpec {
     /// the panel.
     #[serde(default = "default_kind")]
     pub kind: String,
-    /// Plugin ids shown by this panel. Empty = every enabled plugin.
+    /// Plugin ids shown by this panel. Empty = no plugins (a panel starts empty
+    /// and the user picks what goes on it).
     #[serde(default)]
     pub plugins: Vec<String>,
     /// Whether the desktop window should be open.
@@ -48,6 +54,9 @@ pub struct PanelSpec {
     /// extremes are useful.
     #[serde(default)]
     pub layer: PanelLayer,
+    /// 面板窗口不显示标题行（和底部状态行）。编辑模式下仍会显示 —— 拖动要抓手。
+    #[serde(default)]
+    pub title_hidden: bool,
 }
 
 /// Vertical stacking of a panel window.
@@ -260,6 +269,7 @@ impl PanelSpec {
             y: None,
             opacity: default_opacity(),
             layer: PanelLayer::default(),
+            title_hidden: false,
         }
     }
 
@@ -290,6 +300,14 @@ impl PanelSpec {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PanelsConfig {
+    /// Schema version of the file on disk.
+    ///
+    /// `0` is "written before plugins became an explicit selection", where an
+    /// empty `plugins` list meant "show every enabled plugin". [`crate::App`]
+    /// expands those once at boot and writes `1` back; new panels therefore start
+    /// empty, which is what a user expects when they add one.
+    #[serde(default)]
+    pub version: u32,
     /// Seconds between rotations, shared by every carousel.
     #[serde(default = "default_rotation_secs")]
     pub rotation_secs: u64,
@@ -304,6 +322,8 @@ fn default_rotation_secs() -> u64 {
 impl Default for PanelsConfig {
     fn default() -> Self {
         Self {
+            // 新文件直接就是当前版本：没有旧语义要迁移。
+            version: CURRENT_VERSION,
             rotation_secs: default_rotation_secs(),
             // No default panel: every panel is something the user added and
             // mounted. On first start the app opens the main window only.
@@ -362,6 +382,28 @@ impl PanelsConfig {
         panel.kind = kind_id.to_owned();
         self.panels.push(panel);
         id
+    }
+
+    /// v0 → v1：旧文件里「不选插件」意味着「显示全部已启用插件」，现在意味着
+    /// 「一个都不选」。把老配置里的空选择按旧语义展开成显式列表，再把版本号写上去。
+    ///
+    /// 返回被展开的面板数量（0 表示已经是新语义，什么也没动）。新建的面板不经过
+    /// 这里，所以它们从空开始。
+    pub fn migrate_empty_selection(&mut self, all: &[String]) -> usize {
+        if self.version >= CURRENT_VERSION {
+            return 0;
+        }
+
+        let mut expanded = 0;
+        for panel in &mut self.panels {
+            if panel.plugins.is_empty() {
+                panel.plugins = all.to_vec();
+                expanded += 1;
+            }
+        }
+
+        self.version = CURRENT_VERSION;
+        expanded
     }
 }
 
@@ -422,6 +464,7 @@ mod tests {
     #[test]
     fn sanitise_repairs_hostile_input() {
         let config = PanelsConfig {
+            version: CURRENT_VERSION,
             rotation_secs: 0,
             panels: vec![
                 PanelSpec {
@@ -436,6 +479,7 @@ mod tests {
                     y: None,
                     opacity: 0.0,
                     layer: PanelLayer::Bottom,
+                    title_hidden: true,
                 },
                 PanelSpec::new("panel-1", "second"),
             ],
@@ -458,6 +502,7 @@ mod tests {
     #[test]
     fn sanitise_keeps_an_empty_panel_list() {
         let config = PanelsConfig {
+            version: CURRENT_VERSION,
             rotation_secs: 30,
             panels: Vec::new(),
         }
@@ -479,6 +524,50 @@ mod tests {
         assert!(config.panels[0].plugins.is_empty());
     }
 
+    /// 旧文件（没有 version 字段）里「不选插件」= 全部；迁移要把这一点固化成
+    /// 显式列表，之后新建的面板才是真的从空开始。
+    #[test]
+    fn an_old_config_expands_empty_selections_once() {
+        let all = vec!["a".to_owned(), "b".to_owned()];
+
+        let mut old: PanelsConfig = serde_json::from_str(
+            r#"{"rotation_secs":15,"panels":[{"id":"panel-1","name":"x","plugins":[]},{"id":"panel-2","name":"y","plugins":["b"]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(old.version, 0, "a file without `version` is v0");
+
+        assert_eq!(
+            old.migrate_empty_selection(&all),
+            1,
+            "only the empty panel expands"
+        );
+        assert_eq!(old.version, CURRENT_VERSION);
+        assert_eq!(old.panels[0].plugins, all);
+        assert_eq!(
+            old.panels[1].plugins,
+            vec!["b".to_owned()],
+            "explicit selection is untouched"
+        );
+
+        // 再跑一次不能把「用户主动清空」的面板又填满。
+        old.panels[1].plugins.clear();
+        assert_eq!(old.migrate_empty_selection(&all), 0);
+        assert!(old.panels[1].plugins.is_empty());
+    }
+
+    #[test]
+    fn new_panels_start_without_plugins_and_with_a_visible_title() {
+        let mut config = PanelsConfig::default();
+        config.create(DEFAULT_KIND, "panel");
+
+        assert_eq!(
+            config.version, CURRENT_VERSION,
+            "a fresh file needs no migration"
+        );
+        assert!(config.panels[0].plugins.is_empty(), "创建时不预选任何插件");
+        assert!(!config.panels[0].title_hidden);
+    }
+
     #[test]
     fn next_id_avoids_collisions() {
         let mut config = PanelsConfig::default();
@@ -492,6 +581,7 @@ mod tests {
     #[test]
     fn config_roundtrips_through_json() {
         let config = PanelsConfig {
+            version: CURRENT_VERSION,
             rotation_secs: 42,
             panels: vec![
                 PanelSpec {
