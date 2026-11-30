@@ -116,6 +116,9 @@ pub struct App {
     pub install_error: Option<String>,
     /// 添加面板 dialog: picking a kind is a decision, not a list entry.
     pub panel_dialog: Option<window::Id>,
+    /// Panels in edit mode (movable and resizable). Toggled from the main window
+    /// only: a panel on the desktop carries no controls of its own.
+    pub editing: Vec<window::Id>,
     /// Plugin index awaiting a second click before it is deleted from disk.
     pub uninstalling: Option<usize>,
     /// Rotation cursor per panel.
@@ -225,6 +228,10 @@ pub enum Message {
     SetRotation(u64),
     ToggleMount(usize),
     TogglePanelPlugin(usize, String),
+    /// Enter / leave edit mode for a mounted panel (main window only).
+    TogglePanelEdit(window::Id),
+    /// Quit for real, even when ✕ is set to hide into the tray.
+    QuitNow,
     /// Open / close the 添加面板 dialog window.
     OpenPanelDialog,
     ClosePanelDialog,
@@ -374,6 +381,7 @@ impl App {
             installing: false,
             install_error: None,
             panel_dialog: None,
+            editing: Vec::new(),
         };
         app.pump(now);
 
@@ -631,7 +639,21 @@ impl App {
                 info!(?theme, "theme changed");
                 Task::none()
             }
-            Message::Quit => exit(),
+            // ✕ follows the preference now that the window has no system close
+            // button: with 「收进右下角」 on it hides, otherwise it quits.
+            Message::Quit => match (self.prefs.close_minimizes, self.main_window) {
+                (true, Some(window)) => self.hide_to_tray(window),
+                _ => exit(),
+            },
+            Message::QuitNow => exit(),
+            Message::TogglePanelEdit(window) => {
+                if self.editing.contains(&window) {
+                    self.editing.retain(|id| *id != window);
+                } else if self.panel_for_window(window).is_some() {
+                    self.editing.push(window);
+                }
+                Task::none()
+            }
             Message::DragMain(window) => self.begin_drag(window),
             Message::ResizeMain(window, direction) => {
                 self.begin_resize(window, direction, MAIN_MIN_SIZE)
@@ -796,6 +818,7 @@ impl App {
         };
 
         self.mounted.retain(|(id, _)| *id != panel.id);
+        self.editing.retain(|id| *id != window);
         if let Some(slot) = self.panels.panels.get_mut(index) {
             slot.mounted = false;
         }
@@ -1240,6 +1263,7 @@ impl App {
     /// Closes every panel window; the panels themselves stay configured.
     fn close_all_panels(&mut self) -> Task<Message> {
         let windows: Vec<window::Id> = self.mounted.drain(..).map(|(_, window)| window).collect();
+        self.editing.clear();
         for panel in &mut self.panels.panels {
             panel.mounted = false;
         }

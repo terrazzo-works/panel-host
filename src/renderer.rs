@@ -447,13 +447,19 @@ fn settings_tab(app: &App) -> Element<'_, Message> {
             text("关闭").size(14),
             setting_row(
                 "✕ 收进右下角",
-                "开启后，✕ / Alt+F4 只把主界面收进右下角的系统栏图标，面板继续挂着；\
-                 主界面里的 ✕ 按钮仍然直接退出。图标建不起来时退回最小化到任务栏；\
-                 桌面不显示系统栏图标（例如 GNOME 默认关闭托盘）时就只剩任务栏那一条路。",
-                toggle(
-                    format!("{}开关", mark(app.prefs.close_minimizes)),
-                    Message::ToggleCloseMinimizes
-                )
+                "开启后，标题栏 ✕ / Alt+F4 只把主界面收进右下角的系统栏图标，面板继续挂着；\
+                 要真正退出用下面的「退出应用」。托盘不可用时退回最小化到任务栏。",
+                row![
+                    toggle(
+                        format!("{}开关", mark(app.prefs.close_minimizes)),
+                        Message::ToggleCloseMinimizes
+                    ),
+                    button(text("退出应用").size(12))
+                        .on_press(Message::QuitNow)
+                        .padding([5, 12]),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
                 .into(),
             ),
         ]
@@ -609,7 +615,30 @@ fn panel_list(app: &App) -> Element<'_, Message> {
     }
 
     for (index, panel) in app.panels.panels.iter().enumerate() {
-        let mounted = app.panel_window(&panel.id).is_some();
+        let window = app.panel_window(&panel.id);
+        let mounted = window.is_some();
+        let editing = window.is_some_and(|window| app.editing.contains(&window));
+
+        // Mount/unmount, edit mode, delete — the panel itself has no controls.
+        let mut actions = row![button(text(if mounted { "取下" } else { "挂载" }).size(11))
+            .on_press(Message::ToggleMount(index))
+            .padding([3, 8])]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        if let Some(window) = window {
+            actions = actions.push(
+                button(text(if editing { "完成编辑" } else { "编辑" }).size(11))
+                    .on_press(Message::TogglePanelEdit(window))
+                    .padding([3, 8]),
+            );
+        }
+
+        actions = actions.push(
+            button(text("删除").size(11))
+                .on_press(Message::RemovePanel(index))
+                .padding([3, 8]),
+        );
 
         let mut chips = row![].spacing(6).width(Length::Fill);
         for slot in app.scheduler.slots() {
@@ -643,12 +672,7 @@ fn panel_list(app: &App) -> Element<'_, Message> {
                         .size(10)
                         .style(muted_text),
                         container("").width(Length::Fill),
-                        button(text(if mounted { "取下" } else { "挂载" }).size(11))
-                            .on_press(Message::ToggleMount(index))
-                            .padding([3, 8]),
-                        button(text("删除").size(11))
-                            .on_press(Message::RemovePanel(index))
-                            .padding([3, 8]),
+                        actions,
                     ]
                     .spacing(6)
                     .align_y(iced::Alignment::Center),
@@ -753,7 +777,9 @@ fn panel_window(app: &App, index: usize, window: window::Id) -> Element<'_, Mess
         body = body.push(plugin_section(app, plugin));
     }
 
-    let content = column![panel_header(app, index, window)]
+    let editing = app.editing.contains(&window);
+
+    let content = column![panel_header(app, index, window, editing)]
         .spacing(10)
         .width(Length::Fill)
         .push(body)
@@ -771,8 +797,14 @@ fn panel_window(app: &App, index: usize, window: window::Id) -> Element<'_, Mess
             background: Some(panel_bg(theme, alpha).into()),
             border: Border {
                 radius: 14.0.into(),
-                width: 1.0,
-                color: ink(theme).border,
+                // Edit mode is the only affordance a panel shows: a brighter
+                // border, no buttons.
+                width: if editing { 2.0 } else { 1.0 },
+                color: if editing {
+                    theme.palette().primary
+                } else {
+                    ink(theme).border
+                },
             },
             shadow: Shadow {
                 color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
@@ -784,9 +816,15 @@ fn panel_window(app: &App, index: usize, window: window::Id) -> Element<'_, Mess
         })
         .into();
 
-    resize_borders(surface, move |direction| {
-        Message::ResizePanel(window, direction)
-    })
+    // A panel is furniture until the main window puts it in edit mode: it cannot
+    // be moved or resized from the desktop itself.
+    if editing {
+        return resize_borders(surface, move |direction| {
+            Message::ResizePanel(window, direction)
+        });
+    }
+
+    surface
 }
 
 fn hint(message: impl Into<String>) -> Element<'static, Message> {
@@ -985,7 +1023,12 @@ fn status_tint(theme: &Theme, status: BadgeStatus) -> Color {
     Color::from_rgba(base.r, base.g, base.b, 0.14)
 }
 
-fn panel_header(app: &App, index: usize, window: window::Id) -> Element<'_, Message> {
+fn panel_header(
+    app: &App,
+    index: usize,
+    window: window::Id,
+    editing: bool,
+) -> Element<'_, Message> {
     let title = app
         .panels
         .panels
@@ -993,23 +1036,27 @@ fn panel_header(app: &App, index: usize, window: window::Id) -> Element<'_, Mess
         .map(|panel| panel.name.clone())
         .unwrap_or_default();
 
-    // The panel carries exactly one action of its own (refresh). Everything
-    // else — opacity, mounting, closing — is the main window's job, so no edit
-    // mode is needed here.
-    mouse_area(
-        row![
-            text(title).size(15),
-            container("").width(Length::Fill),
-            button(text("↻").size(13))
-                .on_press(Message::Refresh)
-                .padding(4),
-        ]
-        .spacing(6)
-        .align_y(iced::Alignment::Center),
-    )
-    .on_press(Message::DragPanel(window))
-    .interaction(iced::mouse::Interaction::Grab)
-    .into()
+    // No buttons here at all: everything a panel can do is done from the main
+    // window. In edit mode the title row is also the drag handle.
+    let bar = row![
+        text(title).size(15),
+        container("").width(Length::Fill),
+        if editing {
+            Element::from(text("编辑中 · 拖动标题栏移动").size(10).style(muted_text))
+        } else {
+            Element::from(container(""))
+        },
+    ]
+    .spacing(6)
+    .align_y(iced::Alignment::Center);
+
+    match editing {
+        true => mouse_area(bar)
+            .on_press(Message::DragPanel(window))
+            .interaction(iced::mouse::Interaction::Grab)
+            .into(),
+        false => bar.into(),
+    }
 }
 
 /// Thickness of the invisible resize strips along a window's border.
